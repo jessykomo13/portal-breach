@@ -121,7 +121,7 @@ const toArenaXZ = (T, x, z) => { const X = x - T.px, Z = z - T.pz, c = Math.cos(
 function layoutToArena(local, side) {
   const T = portalTransform(local.portal, side), sign = SIDE_SIGN(side);
   const floor = Geo.clipZ(local.floor.map(([x, z]) => toArenaXZ(T, x, z)), sign);
-  const obs = local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return { ...o, x, z, yaw: o.yaw + T.theta }; }).filter(o => o.z * sign > 0.05);
+  const obs = local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return { ...o, x, z, yaw: o.yaw + T.theta }; }).filter(o => o.z * sign > 0.05 && !(Math.abs(o.z) - Math.max(o.w, o.d || o.w) / 2 < 0.4 && Math.abs(o.x) - Math.max(o.w, o.d || o.w) / 2 < RX));
   return { floor, walls: Geo.walls(floor, local.ceiling || 2.5), obs, ceiling: local.ceiling || 2.5, stylized: false };
 }
 // Stockage : relatif au portail (le joueur replace le portail à chaque session, les meubles suivent)
@@ -327,8 +327,8 @@ const Phys = {
     this.boxes = [];
     for (const L of G.layouts) if (L) {
       for (const o of L.obs) this.add(o.x, o.h / 2, o.z, o.w / 2, o.h / 2, (o.shape === 'col' || o.shape === 'tri' || o.shape === 'hex' ? o.w : o.d) / 2 * (o.shape === 'tri' ? 0.8 : 1), o.yaw, 'room');
-      for (const [ax, az, bx, bz, h] of L.walls) { const len = Math.hypot(bx - ax, bz - az); this.add((ax + bx) / 2, h / 2, (az + bz) / 2, len / 2, h / 2, 0.06, Math.atan2(-(bz - az), bx - ax), 'room'); }
-      const b = Geo.bounds(L.floor); this.add(b.cx, L.ceiling + 0.1, b.cz, b.w / 2 + 0.3, 0.1, b.d / 2 + 0.3, 0, 'room');
+      for (const [ax, az, bx, bz, h] of L.walls) { const len = Math.hypot(bx - ax, bz - az); this.add((ax + bx) / 2, h / 2, (az + bz) / 2, len / 2, h / 2, 0.06, Math.atan2(-(bz - az), bx - ax), 'wall'); }
+      const b = Geo.bounds(L.floor); this.add(b.cx, L.ceiling + 0.1, b.cz, b.w / 2 + 0.3, 0.1, b.d / 2 + 0.3, 0, 'wall');
     }
     for (const bar of G.barricades) this.add(bar.x, 0.575, bar.z, 0.65, 0.575, 0.08, bar.yaw, 'bar', bar);
   },
@@ -345,7 +345,7 @@ const Phys = {
   // Rayon complet : monde, portail (plan z=0), barricades, boucliers, joueurs
   cast(o, d, max, ignoreSide = -1) {
     let best = { t: max, kind: 'none' };
-    for (const b of this.boxes) { const t = this.rayBox(b, o, d, best.t); if (t >= 0 && t < best.t) best = { t, kind: b.kind, ref: b.ref }; }
+    for (const b of this.boxes) { if (b.kind === 'wall') continue; const t = this.rayBox(b, o, d, best.t); if (t >= 0 && t < best.t) best = { t, kind: b.kind, ref: b.ref }; }
     if (o.y + d.y * 0 > -1 && d.y < 0) { const t = -o.y / d.y; if (t < best.t) best = { t, kind: 'room' }; }
     if (Math.abs(d.z) > 1e-6) { const t = -o.z / d.z; if (t > 0.001 && t < best.t) { const x = o.x + d.x * t, y = o.y + d.y * t; if (!G.portalOpen || !insideAperture(x, y)) best = { t, kind: G.portalOpen ? 'room' : 'portal' }; } }
     for (let s = 0; s < 2; s++) {
@@ -432,7 +432,7 @@ const Local = {
   },
   resetAmmo() { for (const [k, w] of Object.entries(WEAPONS)) this.ammo[k] = { mag: w.mag - 1, chambered: true, reserve: w.reserve, inserted: true }; this.dropHeld(); },
   equip(i) {
-    this.idx = i; this.cur = this.items[i];
+    this.idx = i; this.cur = this.items[i]; this.reloadAt = 0;
     if (this.model) this.mount.remove(this.model);
     this.model = buildItem(this.cur, G.side === 0 ? COL.a : COL.b); this.mount.add(this.model);
     Audio.play('rack', null, 0.3); Input.pulse('main', 0.2, 30);
@@ -450,6 +450,7 @@ const Local = {
     const p = this.me; if (!p) return '';
     if (!WEAPONS[this.cur]) return { frag: `GRENADES ×${p.frag}`, smoke: `FUMIGÈNES ×${p.smoke}`, medkit: `SOINS ×${p.med}`, barricade: `BARRICADES ×${p.bar}` }[this.cur];
     const a = this.ammo[this.cur]; const n = (a.inserted ? a.mag : 0) + (a.chambered ? 1 : 0);
+    if (this.reloadAt) return `${WEAPONS[this.cur].name}  RECHARGEMENT…`;
     return `${WEAPONS[this.cur].name}  ${n} / ${a.reserve}${!a.chambered ? (a.inserted && a.mag > 0 ? '  ARMER' : '  RECHARGER') : ''}`;
   },
   update(dt) {
@@ -474,8 +475,9 @@ const Local = {
     const a = this.ammo[this.cur], P = this.model.userData.P;
     const want = W.auto ? Input.held(main, 0) : Input.down(main, 0);
     if (want && now() >= this.nextFire) { if (a.chambered) this.fire(W, a); else if (Input.down(main, 0)) Audio.play('empty', null, 0.6); }
-    if (G.desktop && Input.down(main, 5)) { this.autoReload(W, a); return; }
-    if (Input.down(main, 5) && !W.shells && a.inserted) { a.inserted = false; a.mag = 0; if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); }
+    if (this.reloadAt && now() >= this.reloadAt) { this.reloadAt = 0; this.autoReload(W, a); Input.pulse('main', 0.6, 60); }
+    if (Input.down(main, 5) && !this.reloadAt && a.reserve > 0 && (a.mag < W.mag || !a.chambered)) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); }
+    if (this.reloadAt) return;
     if (!off) return;
     const offPos = off.pos, hip = this.hip();
     if (Input.down(off, 1) && !this.held && offPos.distanceTo(hip) < 0.3 && a.reserve > 0) {
@@ -503,7 +505,7 @@ const Local = {
   },
   autoReload(W, a) {
     if (a.reserve <= 0) return;
-    if (!W.shells) { a.mag = W.mag; a.reserve--; a.inserted = true; } else { const n = Math.min(W.mag - a.mag, a.reserve); a.mag += n; a.reserve -= n; }
+    if (!W.shells) { a.mag = W.mag - (a.chambered ? 0 : 0); a.reserve--; a.inserted = true; } else { const n = Math.min(W.mag - a.mag, a.reserve); a.mag += n; a.reserve -= n; }
     if (!a.chambered && a.mag > 0) { a.chambered = true; a.mag--; }
     if (this.model.userData.P.mag) this.model.userData.P.mag.visible = true; Audio.play('magin');
   },
@@ -1132,9 +1134,9 @@ const Setup = {
       b('IMPORTER (CASQUE)', () => this.importSensors()),
       b('MEUBLE CARRÉ', () => { this.tool = 'furn'; this.clicks = []; this.say('Visez le sol : 1er coin + gâchette.'); }),
       b('MEUBLE ROND', () => { this.tool = 'round'; this.clicks = []; this.say('Visez le centre du meuble au sol + gâchette.'); }),
-      b('ANNULER LE DERNIER', () => { this.local.obs.pop(); this.preview(); }),
       b('REFAIRE LE SOL', () => this.floorMenu()),
-      b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.preview(); this.say('Meubles et zone effacés.'); }, '#ff4455'),
+      b('SUPPRIMER UN MEUBLE', () => { this.tool = 'delete'; this.say('Visez un meuble (bleu) + gâchette pour le supprimer.'); }, '#ff4455'),
+      b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.cleared = true; prefs.set('room', null); this.preview(); this.say('Tout est effacé (y compris la pièce enregistrée).'); }, '#ff4455'),
       b('VALIDER', () => this.validate(), '#50ffa0'),
     ]);
   },
@@ -1151,6 +1153,7 @@ const Setup = {
       return;
     }
     if (this.tool === 'scan') { this.scanStep(frame); return; }
+    if (this.tool === 'delete') { this.deleteStep(h); return; }
     if ((this.tool === 'furn' || this.tool === 'round') && this.clicks.length === (this.tool === 'furn' ? 3 : 2)) { this.heightClick(); return; }
     const p = this.floorHit(), overMenu = HUDX.hover >= 0;
     this.ghost.visible = this.tool === 'portal' && !!p;
@@ -1160,7 +1163,7 @@ const Setup = {
     if (this.tool === 'portal') {
       const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize();
       const portal = { x: p.x, z: p.z, dx: dir.x, dz: dir.z }, saved = prefs.get('room', null);
-      if (saved && !this.imported && !this.local.obs.length) { const r = fromRelative(saved, portal); this.local.floor = r.floor; this.local.obs = r.obs; this.local.ceiling = r.ceiling; }
+      if (saved && !this.imported && !this.cleared && !this.local.obs.length) { const r = fromRelative(saved, portal); this.local.floor = r.floor; this.local.obs = r.obs; this.local.ceiling = r.ceiling; }
       this.local.portal = portal; this.tool = 'none';
       if (this.local.floor.length < 3) this.local.floor = fromRelative({ floor: [[-1.75, 0], [-1.75, 4.2], [1.75, 4.2], [1.75, 0]], obs: [] }, portal).floor;
       this.say(saved ? 'Portail placé, meubles replacés. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : tracez-la si besoin, puis SCANNER LES MEUBLES.');
@@ -1179,6 +1182,13 @@ const Setup = {
       this.local.obs.push({ shape: 'box', x: a.x + ux * w / 2 + nx * depth / 2, z: a.z + uz * w / 2 + nz * depth / 2, w, d: Math.abs(depth), h: top, yaw: Math.atan2(-uz, ux) });
     }
     this.clicks = []; this.say('Meuble ajouté (' + this.local.obs.length + ').'); Audio.play('click'); this.preview();
+  },
+  deleteStep(h) {
+    const ray = new THREE.Raycaster(h.pos.clone(), V3(0, 0, -1).applyQuaternion(h.q), 0, 10);
+    const meshes = this.group.children.filter(c => c.userData.obs !== undefined);
+    const hit = ray.intersectObjects(meshes, false)[0];
+    meshes.forEach(m => m.material.color.setHex(hit && hit.object === m ? 0xff4455 : 0x3fa0ff));
+    if (hit && HUDX.hover < 0 && Input.down(h, 0)) { this.local.obs.splice(hit.object.userData.obs, 1); Audio.play('click'); Input.pulse('main', 0.5, 50); this.preview(); this.say('Meuble supprimé (' + this.local.obs.length + ' restants). Visez-en un autre ou choisissez un outil.'); }
   },
   // ---------- Scan automatique des meubles dans la zone
   startScan() {
@@ -1255,7 +1265,7 @@ const Setup = {
     while (this.group.children.length) this.group.remove(this.group.children[0]);
     this.group.position.y = World.floorY;
     const holo = M.add(0x3fa0ff, 0.25);
-    for (const o of this.local.obs) { const m = mesh(obstacleGeo(o), holo, this.group, o.x, 0, o.z); m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); }
+    this.local.obs.forEach((o, i) => { const m = mesh(obstacleGeo(o), M.add(0x3fa0ff, 0.3), this.group, o.x, 0, o.z); m.userData.obs = i; m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); });
     const pts = this.local.floor.map(([x, z]) => V3(x, 0.01, z)); if (pts.length > 2) this.group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x50ffa0 })));
     for (const c of this.clicks) mesh(new THREE.SphereGeometry(0.03), M.glow(0xffc23d), this.group, c.x, 0.02, c.z);
     if (this.local.portal) { const p = this.local.portal, r = mesh(new THREE.TorusGeometry(1, 0.04, 8, 64), M.add(0xc050ff, 0.9), this.group, p.x, RY, p.z); r.scale.set(RX, RY, 1); r.rotation.y = Math.atan2(p.dx, p.dz); }
