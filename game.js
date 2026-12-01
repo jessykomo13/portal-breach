@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v25';
+const VERSION = 'v26';
 const CHANGES = [
+  ['v26', 'Jeu aux mains par gestes : poing = tir, taper dans les mains = arme suivante, main libre fermée = grenade (garder = viser), ferme-ouvre-ferme = fumigène, main ouverte = bouclier, pouce levé = portail · mains lissées · optimisations'],
   ['v25', 'Calibrage du corps (taille, bras, couleur des chaussures) · vrai suivi des pieds si le casque donne la caméra ou la profondeur · frapper la grenade du pied (foot !) · optimisations · meubles : lueur orange plus forte, petit trait vert = présent, rouge = retiré · anti-triche moins sévère'],
   ['v24', 'Ton propre bouclier est visible : couleur selon l\'énergie (bleu → rouge), clignote quand il est presque vide, flash quand il bloque une balle'],
   ['v23', 'Tuto dans une salle d\'entraînement à part, puis vraie partie · main sur la manette réglable (MAIN SUR MANETTE) · doigts qui bougent avec gâchette, grip, boutons et joystick'],
@@ -478,6 +479,7 @@ const Input = {
       if (d.release) { for (const k of d.release) { if (k === 'fire') d.fire = false; else d.keys[k] = false; } d.release = null; }
       return;
     }
+    this.fid = (this.fid || 0) + 1;
     // Lecture directe des sources d'entrée du casque (manettes, mains, pointeurs « sans côté »)
     const session = World.renderer.xr.getSession(), ref = World.renderer.xr.getReferenceSpace();
     if (session && frame && ref) {
@@ -493,16 +495,23 @@ const Input = {
         let pose = null, via = 'aucune';
         // 1) main articulée : position du poignet/index, direction poignet → bout du majeur
         if (x.hand && x.hand.get) {
-          const jp = n => { const j = x.hand.get(n); return j ? frame.getJointPose(j, ref) : null; };
-          const w = jp('wrist'), k = jp('middle-finger-phalanx-proximal') || jp('index-finger-phalanx-proximal') || jp('middle-finger-metacarpal');
-          if (w) { const a = w.transform.position, b = k ? k.transform.position : a; pose = { transform: { position: { x: a.x + (b.x - a.x) * 0.5, y: a.y + (b.y - a.y) * 0.5, z: a.z + (b.z - a.z) * 0.5 }, orientation: w.transform.orientation } }; via = 'articulations (paume)'; }
+          const J = this.readHand(x, frame, ref);
+          if (J && J.wrist) { const a = J.wrist.clone().add(V3(0, 0, -0.06).applyQuaternion(J.wq)); pose = { transform: { position: a, orientation: J.wq } }; via = 'articulations (paume)'; }
         }
         // 2) rayon de visée suivi (manette ou main) ; un rayon « regard » ne donne que la tête → ignoré
         if (!pose && x.targetRaySpace && x.targetRayMode !== 'gaze' && x.targetRayMode !== 'screen') { pose = frame.getPose(x.targetRaySpace, ref); if (pose) via = 'rayon'; }
         if (!pose && x.gripSpace) { pose = frame.getPose(x.gripSpace, ref); if (pose) via = 'grip'; }
         h.via = via; h.mode = x.targetRayMode;
         h.gpos = null; if (!x.hand && x.gripSpace) { const gp = frame.getPose(x.gripSpace, ref); if (gp) { h.gpos = V3(gp.transform.position.x, gp.transform.position.y, gp.transform.position.z); const o = gp.transform.orientation; h.gq = (h.gq || new THREE.Quaternion()).set(o.x, o.y, o.z, o.w); } }
-        if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); if (x.hand) this.applyCal(h.pos, h.q); h.seen = now(); h.tracked = true; } else h.tracked = false;
+        if (pose) {
+          const p = pose.transform.position, o = pose.transform.orientation;
+          if (x.hand) { // main : lissage adapté à la vitesse (stable à l'arrêt, réactif en mouvement)
+            const np = V3(p.x, p.y, p.z), nq = new THREE.Quaternion(o.x, o.y, o.z, o.w); this.applyCal(np, nq);
+            const fresh = !h.seen || now() - h.seen > 0.3, sp = fresh ? 99 : np.distanceTo(h.pos) / Math.max(dt, 1e-3), k = fresh ? 1 : 1 - Math.exp(-dt * (14 + 70 * Math.min(sp, 2)));
+            h.pos.lerp(np, k); h.q.slerp(nq, fresh ? 1 : 1 - Math.exp(-dt * (16 + 60 * Math.min(sp, 2))));
+          } else { h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); }
+          h.seen = now(); h.tracked = true;
+        } else h.tracked = false;
       }
     }
     // Mains visibles en permanence (même manette en main), quel que soit l'appareil utilisé pour jouer
@@ -511,7 +520,7 @@ const Input = {
       const seen = new Set();
       for (const x of session.inputSources) if (x.hand && x.hand.get) {
         const side = x.handedness === 'left' ? 'left' : 'right'; if (seen.has(side)) continue; seen.add(side);
-        const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {}); this.skeleton(sk, x.hand, frame, ref); if (sk.wrist && sk.fresh) this.handPos[side] = { palm: sk.palm, wrist: sk.wrist, q: sk.wq };
+        const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {}); this.skeleton(sk, { src: x }, frame, ref); if (sk.wrist && sk.fresh) this.handPos[side] = { palm: sk.palm, wrist: sk.wrist, q: sk.wq };
       }
       for (const side of ['left', 'right']) {
         const real = seen.has(side) && this.handPos[side], h = this.hands[side];
@@ -530,14 +539,61 @@ const Input = {
       if (h.hist.length > 1) { const [t0, p0] = h.hist[0]; h.vel.copy(h.pos).sub(p0).divideScalar(Math.max(0.016, now() - t0)); }
       h.prev = h.btn; const gp = h.src.gamepad;
       const ev = this.evt.get(h.src) || {};
-      if (h.src.hand && frame && h.src.hand.get && h.src.hand.get('thumb-tip')) { h.btn = this.pinches(h, frame); if (ev.sel) h.btn[0] = true; if (ev.sq) h.btn[1] = true; }
+      if (h.src.hand && frame && h.src.hand.get && h.src.hand.get('thumb-tip')) { h.btn = this.gestures(h, side, frame); if (ev.sel) h.btn[0] = true; if (ev.sq) h.btn[1] = true; }
       else if (gp && gp.buttons.length) { h.btn = gp.buttons.map(b => b.pressed); if (ev.sel) h.btn[0] = true; if (ev.sq) h.btn[1] = true; }
       else h.btn = [!!ev.sel, !!ev.sq, false, false, false, false];
       h.axes = gp ? gp.axes : [];
       st[side] = h;
     }
+    this.clapCheck(frame);
     const mainR = this.mainRight;
     this.state = { main: st[mainR ? 'right' : 'left'], off: st[mainR ? 'left' : 'right'] };
+  },
+  // Lecture groupée des 25 articulations d'une main (une seule fois par image, fillPoses si disponible)
+  readHand(x, frame, ref) {
+    const c = (this.jc = this.jc || new WeakMap()).get(x); if (c && c.f === this.fid) return c.J;
+    const hand = x.hand, ents = [...hand.entries()], J = {}; let ok = false;
+    if (frame.fillPoses) { const buf = this.jbuf || (this.jbuf = new Float32Array(16 * 25)); try { ok = frame.fillPoses(ents.map(e => e[1]), ref, buf); } catch (e) { ok = false; }
+      if (ok) { const m = new THREE.Matrix4(); ents.forEach(([n], i) => { J[n] = V3(buf[i * 16 + 12], buf[i * 16 + 13], buf[i * 16 + 14]); if (n === 'wrist') { m.fromArray(buf, i * 16); J.wq = new THREE.Quaternion().setFromRotationMatrix(m); } }); } }
+    if (!ok) for (const [n, j] of ents) { const p = frame.getJointPose(j, ref); if (!p) continue; const t = p.transform.position; J[n] = V3(t.x, t.y, t.z); if (n === 'wrist') { const o = p.transform.orientation; J.wq = new THREE.Quaternion(o.x, o.y, o.z, o.w); } }
+    if (!J.wrist || !J.wq) { this.jc.set(x, { f: this.fid, J: null }); return null; }
+    this.jc.set(x, { f: this.fid, J }); return J;
+  },
+  // ---------- Jeu aux mains par GESTES
+  //  main de tir : poing fermé = tirer (ou pincer pouce + index pour les menus) · taper dans les mains = changer d'arme
+  //  main libre : fermer = grenade (garder fermée = viser, ouvrir = lancer) · fermer-ouvrir puis refermer en gardant = fumigène
+  //               main ouverte doigts en l'air devant soi = bouclier · pouce levé ½ s = fermer le portail
+  shape(J) {
+    const W = J.wrist, F = ['index', 'middle', 'ring', 'pinky'].map(f => { const tip = J[f + '-finger-tip'], pr = J[f + '-finger-phalanx-proximal']; return tip && pr ? tip.distanceTo(W) / Math.max(0.02, pr.distanceTo(W)) : 2; });
+    const tt = J['thumb-tip'], ip = J['index-finger-phalanx-proximal'], tm = J['thumb-metacarpal'], mt = J['middle-finger-tip'], it = J['index-finger-tip'];
+    return { F, thumbOut: !!(tt && ip && tt.distanceTo(ip) > 0.055), thumbUp: !!(tt && tm && tt.clone().sub(tm).normalize().y > 0.6), up: mt ? mt.clone().sub(W).normalize().y : 0, pinch: !!(tt && it && tt.distanceTo(it) < 0.02), palm: W.clone().lerp(J['middle-finger-metacarpal'] || W, 0.6) };
+  },
+  gestures(h, side, frame) {
+    if (Setup.active) return this.pinches(h, frame); // configuration de la pièce : pincements (pinceau, gomme, annuler…)
+    const J = this.readHand(h.src, frame, World.renderer.xr.getReferenceSpace()); h.isHand = true; if (!J) return [false, false, false, false, false, false];
+    const S = this.shape(J), g = h.g || (h.g = { fist: false, closed: false, t0: 0, lastTap: -9, mode: null, tap: false, fire: 0, up: 0 }), t = now();
+    // poing : au moins 3 doigts repliés (avec hystérésis pour éviter les clignotements)
+    const curled = S.F.filter(r => r < (g.fist ? 1.5 : 1.3)).length; g.fist = curled >= 3; h.palm = S.palm;
+    const isMain = (side === 'right') === this.mainRight, b = [false, false, false, false, false, false];
+    if (isMain) { b[0] = g.fist || (S.pinch && S.F[1] > 1.5); if (this.clap) b[4] = true; return b; }
+    // main libre
+    const thumbsUp = g.fist && S.thumbOut && S.thumbUp, open = S.F.every(r => r > 1.55);
+    b[0] = open && S.up > 0.55 && Math.hypot(h.pos.x - World.head.x, h.pos.z - World.head.z) > 0.2 && h.pos.y > World.head.y - 0.5; // bouclier
+    g.up = thumbsUp ? g.up + 1 / 72 : 0; b[3] = g.up > 0.5;
+    const fist = g.fist && !thumbsUp;
+    if (fist && !g.closed) { g.closed = true; g.t0 = t; g.mode = g.tap && t - g.lastTap < 0.5 ? 'smoke' : 'frag'; g.tap = false; }
+    if (!fist && g.closed) { g.closed = false; if (g.mode === 'frag' && t - g.t0 < 0.3) { g.tap = true; g.lastTap = t; } }
+    if (g.tap && t - g.lastTap > 0.5) { g.tap = false; g.fire = 1; } // une seule fermeture rapide : la grenade part tout droit
+    if (g.closed) { if (g.mode === 'smoke') b[5] = true; else if (t - g.t0 >= 0.3) b[4] = true; }
+    if (g.fire) { b[4] = true; g.fire = 0; }
+    return b;
+  },
+  // taper dans les mains : les deux paumes se rapprochent vite et se touchent
+  clapCheck() {
+    this.clap = false; const L = this.hands.left, R = this.hands.right;
+    if (!L || !R || !L.palm || !R.palm || !L.isHand || !R.isHand || L.tracked === false || R.tracked === false) { this.clapD = null; return; }
+    const d = L.palm.distanceTo(R.palm), v = this.clapD != null ? (this.clapD - d) * 72 : 0; this.clapD = d;
+    if (d < 0.1 && v > 0.5 && now() > (this.clapCd || 0)) { this.clap = true; this.clapCd = now() + 0.7; Audio.play('click'); }
   },
   // Jouer avec les mains : chaque pincement du pouce correspond à un bouton
   //  index → gâchette · majeur → grip · annulaire → A/X · auriculaire → B/Y · index + majeur → clic joystick
@@ -564,12 +620,9 @@ const Input = {
       World.scene.add(joints, bones); h.sk = { joints, bones };
     }
     const pos = {}, mtx = new THREE.Matrix4(), q = new THREE.Quaternion(); let i = 0; h.fresh = false;
-    for (const [name, j] of hand.entries ? hand.entries() : []) {
-      const p = frame.getJointPose(j, ref); if (!p) continue;
-      if (name === 'wrist') { const o = p.transform.orientation; h.wq = (h.wq || new THREE.Quaternion()).set(o.x, o.y, o.z, o.w); this.applyCal(V3(), h.wq); h.fresh = true; }
-      const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); this.applyCal(v); pos[name] = v;
-      const r = Math.max(0.004, (p.radius || 0.008) * 0.7); mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i++, mtx);
-    }
+    const J = frame && hand.src ? this.readHand(hand.src, frame, ref) : null;
+    if (J) { h.wq = (h.wq || new THREE.Quaternion()).copy(J.wq); this.applyCal(V3(), h.wq); h.fresh = true;
+      for (const name in J) { if (name === 'wq') continue; const v = J[name].clone(); this.applyCal(v); pos[name] = v; const r = /tip/.test(name) ? 0.005 : 0.007; mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i++, mtx); } }
     h.sk.joints.count = i; h.sk.joints.instanceMatrix.needsUpdate = true;
     const a = h.sk.bones.geometry.attributes.position; let n = 0;
     for (const f of F) { const c = chain(f); for (let k = 0; k + 1 < c.length; k++) { const p0 = pos[c[k]], p1 = pos[c[k + 1]]; if (p0 && p1 && n < 48) { a.array.set(p0.toArray(), n * 3); a.array.set(p1.toArray(), n * 3 + 3); n += 2; } } }
@@ -586,7 +639,7 @@ const Input = {
     return { p: gpos.clone().add(V3(c.s * m, c.u, -c.f).applyQuaternion(gq)), q };
   },
   fist(h, gpos, gq, side, pad) {
-    if (!h.sk) this.skeleton(h, { entries: () => [] }, null, null);
+    if (!h.sk) this.skeleton(h, {}, null, null);
     const B0 = pad?.gamepad?.buttons || [], val = i => B0[i] ? (B0[i].value || (B0[i].pressed ? 1 : 0)) : 0, touch = i => !!(B0[i] && (B0[i].touched || B0[i].pressed));
     const trig = val(0), grip = val(1), ax = pad?.gamepad?.axes || [], sx = ax[2] || 0, sy = ax[3] || 0;
     const thumbDown = [3, 4, 5].some(i => B0[i]?.pressed), thumbTouch = [3, 4, 5].some(touch);
@@ -691,9 +744,10 @@ const Local = {
     // Lancer rapide sans changer d'arme : X/A main libre = grenade, Y/B main libre = fumigène
     // X / Y maintenu = barre de visée, relâché = lancer sur la trajectoire affichée
     const quick = off && Input.held(off, 4) ? 'frag' : off && Input.held(off, 5) ? 'smoke' : null;
-    if (quick) this.showArc(main, quick);
-    else if (off && Input.up(off, 4)) this.throwNade('frag', main);
-    else if (off && Input.up(off, 5)) this.throwNade('smoke', main);
+    const aimer = off && off.isHand ? off : main; // aux mains : on vise avec la main libre (celle qui tient la grenade)
+    if (quick) this.showArc(aimer, quick);
+    else if (off && Input.up(off, 4)) this.throwNade('frag', aimer);
+    else if (off && Input.up(off, 5)) this.throwNade('smoke', aimer);
     else if (this.cur !== 'frag' && this.cur !== 'smoke') this.hideArc();
   },
   // Mon bouclier : visible devant ma main libre (même forme et même place que celui que voit l'adversaire)
@@ -792,7 +846,7 @@ const Local = {
   fire(W, a) {
     this.nextFire = now() + 1 / W.rate; a.chambered = false;
     if (a.inserted && a.mag > 0) { a.mag--; a.chambered = true; }
-    if (!a.chambered && a.reserve > 0) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); Audio.play('magout'); }
+    if (!a.chambered && a.reserve > 0) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); Audio.play('magout'); this.stats.reloads++; }
     let { o, d } = this.muzzle(); const seed = (Math.random() * 1e9) | 0;
     if (G.desktop) { o = World.head.clone(); d = V3(0, 0, -1).applyQuaternion(World.headQ); } // viseur au centre de l'écran
     const ao = toArena(o), ad = d.clone().transformDirection(World.arena.matrixWorld.clone().invert()).normalize();
@@ -887,7 +941,7 @@ const FX = {
   update(dt) {
     for (let i = this.list.length - 1; i >= 0; i--) {
       const f = this.list[i]; f.t += dt; const k = Math.min(1, f.t / f.life); f.upd?.(f, k, dt);
-      if (k >= 1) { World.arena.remove(f.obj); f.obj.geometry?.dispose?.(); this.list.splice(i, 1); }
+      if (k >= 1) { World.arena.remove(f.obj); f.obj.geometry?.dispose?.(); f.obj.material?.dispose?.(); this.list.splice(i, 1); }
     }
     this.smokes = this.smokes.filter(s => s.until > now());
   },
@@ -1844,37 +1898,37 @@ const Tuto = {
   steps: [
     { id: 'intro', title: 'PRÊT ?', auto: 4,
       pads: 'Prends tes deux manettes. Vise ce panneau avec le rayon et appuie sur la gâchette pour les boutons.',
-      hands: 'Pose les manettes et montre tes mains devant le casque. Pince pouce + index en visant un bouton pour cliquer.',
+      hands: 'Pose les manettes et montre tes mains devant le casque. Pour cliquer un bouton : vise-le et ferme la main (ou pince pouce + index).',
       desk: 'Souris pour viser (cliquez dans la fenêtre), ZQSD/WASD pour bouger.', mobile: 'Joystick à gauche pour bouger, glisse à droite pour viser.',
       check: T => T.part === 'pads' ? Input.usingPads : T.part === 'hands' ? !!Input.state?.main?.isHand : true },
     { id: 'cal', title: 'CALIBRAGE DU CORPS', xr: true, need: 1,
       all: 'Suis les consignes : tiens-toi droit, montre tes bras sous tous les angles, puis regarde tes pieds. Le jeu mesure ta taille, tes bras et la couleur de tes chaussures pour suivre tes pieds.' },
     { id: 'fire', title: 'TIRER (3 fois)', need: 3,
-      pads: 'Gâchette de la main de tir. Vise l\'adversaire à travers le portail.', hands: 'Pince pouce + index de la main de tir.',
+      pads: 'Gâchette de la main de tir. Vise l\'adversaire à travers le portail.', hands: 'Ferme la main de tir (poing) : ça tire. Garde le poing fermé pour les armes automatiques.',
       desk: 'Clic gauche.', mobile: 'Bouton TIR.' },
     { id: 'reloads', title: 'RECHARGER', need: 1,
-      pads: 'Bouton B / Y de la main de tir, ou clic du joystick. (À vide : la gâchette recharge aussi.)', hands: 'Pince pouce + auriculaire (petit doigt) de la main de tir.',
+      pads: 'Bouton B / Y de la main de tir, ou clic du joystick. (À vide : la gâchette recharge aussi.)', hands: 'Aux mains, le rechargement est automatique : vide ton chargeur en tirant.',
       desk: 'Touche R.', mobile: 'Bouton RECHARGER.' },
     { id: 'cycles', title: 'CHANGER D\'ARME', need: 1,
-      pads: 'Bouton A / X de la main de tir, ou joystick vers la gauche ou la droite.', hands: 'Pince pouce + annulaire de la main de tir.',
+      pads: 'Bouton A / X de la main de tir, ou joystick vers la gauche ou la droite.', hands: 'Tape dans tes mains.',
       desk: 'Touche 1.', mobile: 'Bouton ARME.' },
     { id: 'shieldT', title: 'BOUCLIER', need: 0.4,
-      pads: 'Maintiens la gâchette de la main libre : le bouclier se lève devant ta main.', hands: 'Maintiens la pince pouce + index de la main libre.',
+      pads: 'Maintiens la gâchette de la main libre : le bouclier se lève devant ta main.', hands: 'Main libre ouverte, doigts vers le haut, devant toi (comme pour dire stop).',
       desk: 'Maintiens G.', mobile: 'Maintiens BOUCLIER.' },
     { id: 'frag', title: 'GRENADE', need: 1,
-      pads: 'Maintiens X / A de la main libre : la barre orange montre où elle tombe. Relâche pour lancer.', hands: 'Maintiens la pince pouce + annulaire de la main libre, vise avec la main de tir, relâche.',
+      pads: 'Maintiens X / A de la main libre : la barre orange montre où elle tombe. Relâche pour lancer.', hands: 'Ferme la main libre : la grenade part. Ou garde-la fermée pour viser (barre orange) et ouvre pour lancer.',
       desk: 'Maintiens C, vise, relâche.', mobile: 'Maintiens GRENADE, vise, relâche.' },
     { id: 'smoke', title: 'FUMIGÈNE', need: 1,
-      pads: 'Maintiens Y / B de la main libre, relâche pour lancer.', hands: 'Maintiens la pince pouce + auriculaire de la main libre, relâche.',
+      pads: 'Maintiens Y / B de la main libre, relâche pour lancer.', hands: 'Main libre : ferme-ouvre vite, puis referme et garde fermée → tu vises le fumigène, ouvre pour lancer.',
       desk: 'Maintiens X, relâche.', mobile: 'Maintiens FUMIGÈNE, relâche.' },
     { id: 'kicks', title: 'COUP DE PIED', need: 1, kick: true,
       pads: 'Une grenade (inoffensive ici) est au sol devant toi. Frappe-la avec ton pied (si tes pieds sont suivis), ou avance d\'un pas dessus : elle part vers l\'adversaire.', hands: 'Même chose sans manettes : frappe-la du pied ou avance d\'un pas dessus.',
       desk: 'Approche-toi de la grenade et appuie sur V.', mobile: 'Approche-toi de la grenade et appuie sur PIED.' },
     { id: 'med', title: 'SOIN', need: 1, hurt: true,
-      pads: 'Change d\'arme (A / X) jusqu\'au KIT DE SOIN, approche-le de ta tête, gâchette.', hands: 'Pince annulaire (main de tir) jusqu\'au KIT DE SOIN, approche-le de ta tête, pince index.',
+      pads: 'Change d\'arme (A / X) jusqu\'au KIT DE SOIN, approche-le de ta tête, gâchette.', hands: 'Tape dans tes mains jusqu\'au KIT DE SOIN, approche le poing de ta tête et ferme la main.',
       desk: 'Touche 1 jusqu\'au KIT DE SOIN, puis clic gauche.', mobile: 'ARME jusqu\'au KIT DE SOIN, puis TIR.' },
     { id: 'seal', title: 'FERMER LE PORTAIL', need: 1,
-      pads: 'Clic du joystick de la main libre : le portail se ferme 6 s (une fois par manche).', hands: 'Pince pouce + index + majeur ensemble, main libre.',
+      pads: 'Clic du joystick de la main libre : le portail se ferme 6 s (une fois par manche).', hands: 'Pouce levé avec la main libre pendant une demi-seconde.',
       desk: 'Touche F.', mobile: 'Bouton PORTAIL.' },
     { id: 'rules', title: 'RÈGLE D\'OR', auto: 7,
       all: 'Balles et grenades traversent le portail, toi JAMAIS : le traverser = mort. Reste dans ta zone. 4 manches gagnantes.' },
@@ -2425,7 +2479,7 @@ async function start(mode) {
     throw e;
   });
   if (session) {
-    World.renderer.xr.setReferenceSpaceType('local-floor'); await World.renderer.xr.setSession(session);
+    World.renderer.xr.setReferenceSpaceType('local-floor'); World.renderer.xr.setFramebufferScaleFactor?.(0.9); await World.renderer.xr.setSession(session);
     World.renderer.xr.setFoveation?.(1);
     session.addEventListener('end', () => location.reload()); Input.bindSession(session);
     if (G.tuto) G.tutoPending = true; else Setup.start();
