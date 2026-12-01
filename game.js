@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v22';
+const VERSION = 'v23';
 const CHANGES = [
+  ['v23', 'Tuto dans une salle d\'entraînement à part, puis vraie partie · main sur la manette réglable (MAIN SUR MANETTE) · doigts qui bougent avec gâchette, grip, boutons et joystick'],
   ['v22', 'Bouton ← MENU : au poignet en casque (viser ou toucher + gâchette), en haut à gauche sur PC/téléphone, et dans les menus de la pièce'],
   ['v21', 'Tutoriel (manettes puis mains, étapes à passer) · coup de pied dans les grenades · coudes qui suivent le poignet · nouveaux pas des pieds · main autour de la manette'],
   ['v20', 'Corps entier : bras, jambes, pieds (réels sur Meta si dispo, estimés sinon) · mains visibles même avec les manettes · point devant la manette supprimé'],
@@ -262,7 +263,7 @@ function obstacleGeo(o) {
 }
 function buildRoom(L, side, isLocal, arAvailable) {
   const g = new THREE.Group(), tint = side === 0 ? COL.a : COL.b, b = Geo.bounds(L.floor);
-  const vis = !isLocal || !arAvailable; // en VR (sans passthrough) on dessine aussi sa propre pièce
+  const vis = !isLocal || !arAvailable || L.tuto; // en VR (sans passthrough) on dessine aussi sa propre pièce
   if (vis) {
     const f = mesh(new THREE.PlaneGeometry(b.w, b.d), L.stylized ? M.dark() : M.holo(tint), g, b.cx, 0.003, b.cz); f.rotation.x = -Math.PI / 2;
     if (L.stylized) { const grid = new THREE.GridHelper(Math.max(b.w, b.d), Math.round(Math.max(b.w, b.d)), 0x3a2a70, 0x241a48); grid.position.set(b.cx, 0.006, b.cz); g.add(grid); }
@@ -275,7 +276,7 @@ function buildRoom(L, side, isLocal, arAvailable) {
   }
   for (const o of L.obs) {
     const geo = obstacleGeo(o); let m;
-    if (isLocal && arAvailable) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: 0xff8a20, transparent: true, opacity: 0.28 }))); }
+    if (isLocal && arAvailable && !L.tuto) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: 0xff8a20, transparent: true, opacity: 0.28 }))); }
     else if (L.stylized) {
       m = mesh(geo, o.shape === 'plat' ? M.dark() : M.metal(), g);
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: tint })); m.add(e);
@@ -497,7 +498,7 @@ const Input = {
       for (const side of ['left', 'right']) {
         const real = seen.has(side) && this.handPos[side], h = this.hands[side];
         const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {});
-        if (!real && h && h.gpos && h.gq && !h.src.hand) { this.fist(sk, h.gpos, h.gq, side); this.handPos[side] = null; }
+        if (!real && h && h.gpos && h.gq && !h.src.hand) { this.fist(sk, h.gpos, h.gq, side, h.src); this.handPos[side] = null; h.padWrist = sk.padWrist; }
         else if (sk.sk && !real) sk.sk.joints.visible = sk.sk.bones.visible = false;
         else if (sk.sk) sk.sk.joints.visible = sk.sk.bones.visible = true;
       }
@@ -559,27 +560,38 @@ const Input = {
     const pinch = pos['thumb-tip'] && pos['index-finger-tip'] && pos['thumb-tip'].distanceTo(pos['index-finger-tip']) < 0.02; h.sk.joints.material.color.setHex(pinch ? 0x80ffb0 : 0x9fe8ff);
   },
   // Main refermée autour de la manette (quand le casque ne suit plus la vraie main) — repère de la poignée WebXR
-  fist(h, gpos, gq, side) {
+  // Main sur la manette : décalage réglable (menu « MAIN SUR MANETTE »), doigts animés selon les boutons
+  padCal: prefs.get('padHand', { f: -0.03, u: 0, s: 0, pitch: 0, yaw: 0, roll: 0 }),
+  padPose(gpos, gq, side) {
+    const c = this.padCal, m = side === 'left' ? -1 : 1;
+    const q = gq.clone().multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(c.pitch, c.yaw * m, c.roll * m, 'YXZ')));
+    return { p: gpos.clone().add(V3(c.s * m, c.u, -c.f).applyQuaternion(gq)), q };
+  },
+  fist(h, gpos, gq, side, pad) {
     if (!h.sk) this.skeleton(h, { entries: () => [] }, null, null);
-    if (!h.fistPts) {
-      const m = side === 'left' ? -1 : 1, P = [], B = [], a = (x, y, z) => (P.push(V3(x * m, y, z)), P.length - 1);
-      const wrist = a(0.035, -0.01, 0.085), ring = (r, th, z) => a(r * Math.cos(th), r * Math.sin(th), z);
-      // 4 doigts enroulés autour de la poignée (axe Z), empilés le long de celle-ci ; paume côté +X
-      for (let f = 0; f < 4; f++) {
-        const z = 0.02 - f * 0.021, r = 0.032 - f * 0.002; let prev = ring(r + 0.008, 1.0, z + 0.015); B.push([wrist, prev]);
-        for (const th of [0.3, -0.6, -1.5, -2.3]) { const k = ring(r, th, z); B.push([prev, k]); prev = k; }
-      }
-      // pouce : de la base de la paume vers le dessus de la poignée
-      let t = ring(0.04, 1.2, 0.05); B.push([wrist, t]); for (const [th, z] of [[1.7, 0.03], [2.2, 0.012], [2.6, -0.002]]) { const k = ring(0.034, th, z); B.push([t, k]); t = k; }
-      h.fistPts = P; h.fistB = B;
+    const B0 = pad?.gamepad?.buttons || [], val = i => B0[i] ? (B0[i].value || (B0[i].pressed ? 1 : 0)) : 0, touch = i => !!(B0[i] && (B0[i].touched || B0[i].pressed));
+    const trig = val(0), grip = val(1), ax = pad?.gamepad?.axes || [], sx = ax[2] || 0, sy = ax[3] || 0;
+    const thumbDown = [3, 4, 5].some(i => B0[i]?.pressed), thumbTouch = [3, 4, 5].some(touch);
+    const m = side === 'left' ? -1 : 1, P = [], B = [], a = (x, y, z) => (P.push(V3(x * m, y, z)), P.length - 1);
+    const wrist = a(0.035, -0.01, 0.085), ring = (r, th, z) => a(r * Math.cos(th), r * Math.sin(th), z);
+    // 4 doigts autour de la poignée (axe Z) ; index = gâchette, les 3 autres = grip. Plus on appuie, plus le doigt se referme.
+    for (let f = 0; f < 4; f++) {
+      const c = f === 0 ? trig : grip, curl = 0.35 + 0.65 * c, open = 1 - c, z = 0.02 - f * 0.021 - (f === 0 ? open * 0.01 : 0), r = (0.032 - f * 0.002) * (1 + open * (f === 0 ? 0.45 : 0.3));
+      let prev = ring(r + 0.008, 1.0, z + 0.015); B.push([wrist, prev]);
+      for (const d of [0.7, 1.6, 2.5, 3.3]) { const k = ring(r, 1.0 - d * curl, z); B.push([prev, k]); prev = k; }
     }
-    const W = h.fistPts.map(p => p.clone().applyQuaternion(gq).add(gpos)), mtx = new THREE.Matrix4(), q = new THREE.Quaternion();
-    W.forEach((v, i) => { const r = i === 0 ? 0.012 : 0.007; mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i, mtx); });
+    // pouce : posé sur le dessus ; il descend quand on appuie sur A/B/X/Y ou le joystick, et suit le joystick
+    const tr = thumbDown ? 0.026 : thumbTouch ? 0.031 : 0.036;
+    let t = ring(0.04, 1.2, 0.05); B.push([wrist, t]);
+    [[1.7, 0.03], [2.2, 0.012], [2.6, -0.002]].forEach(([th, z], k) => { const w = (k + 1) / 3, id = ring(k === 2 ? tr : 0.034, th + sx * 0.25 * w, z - sy * 0.012 * w); B.push([t, id]); t = id; });
+    const L = this.padPose(gpos, gq, side), W = P.map(p => p.applyQuaternion(L.q).add(L.p)), mtx = new THREE.Matrix4(), q = new THREE.Quaternion();
+    W.forEach((v, i) => { const r = i === 0 ? 0.012 : (i === W.length - 1 && thumbDown) || (i <= 5 && i > 0 && trig > 0.5) ? 0.009 : 0.007; mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i, mtx); });
     h.sk.joints.count = Math.min(26, W.length); h.sk.joints.instanceMatrix.needsUpdate = true;
-    const a = h.sk.bones.geometry.attributes.position; let n = 0;
-    for (const [i, j] of h.fistB) if (n < 48) { a.array.set(W[i].toArray(), n * 3); a.array.set(W[j].toArray(), n * 3 + 3); n += 2; }
-    a.needsUpdate = true; h.sk.bones.geometry.setDrawRange(0, n);
-    h.sk.joints.material.color.setHex(0x9fe8ff); h.sk.joints.visible = h.sk.bones.visible = true;
+    const at = h.sk.bones.geometry.attributes.position; let n = 0;
+    for (const [i, j] of B) if (n < 48) { at.array.set(W[i].toArray(), n * 3); at.array.set(W[j].toArray(), n * 3 + 3); n += 2; }
+    at.needsUpdate = true; h.sk.bones.geometry.setDrawRange(0, n);
+    h.sk.joints.material.color.setHex(trig > 0.5 || grip > 0.5 || thumbDown ? 0x80ffb0 : 0x9fe8ff); h.sk.joints.visible = h.sk.bones.visible = true;
+    h.padWrist = W[0];
   },
   // Lueur autour de chaque main + laser (la « tige ») pour voir où l'on vise
   viz(side, h) {
@@ -1404,6 +1416,7 @@ const Setup = {
       { label: 'GARDER LE SOL DU CASQUE', cb: () => { World.floorY = 0; this.mainMenu(); } },
       { label: 'DIAGNOSTIC MAINS', cb: () => HUDX.toggleDiag(), color: '#ffc23d' },
       { label: 'RÉGLER LES MAINS', cb: () => this.calMenu(), color: '#ffc23d' },
+      { label: 'MAIN SUR MANETTE', cb: () => this.padMenu(), color: '#ffc23d' },
       { label: '← MENU PRINCIPAL', cb: quitToMenu, color: '#8ea6c0' },
     ]);
   },
@@ -1426,6 +1439,21 @@ const Setup = {
       { label: 'TERMINÉ', cb: () => (this.stage === 'floor' ? this.floorMenu() : this.mainMenu()), color: '#50ffa0' },
     ]);
   },
+  // ---------- Main sur la manette : placer la main dessinée sur la vraie manette
+  padMenu() {
+    const c = Input.padCal, st = 0.01, rt = 5 * Math.PI / 180, save = () => { prefs.set('padHand', c); this.padMenu(); };
+    const txt = `Avant ${Math.round(c.f * 100)} cm · Haut ${Math.round(c.u * 100)} cm · Côté ${Math.round(c.s * 100)} cm · Inclinaison ${Math.round(c.pitch * 180 / Math.PI)}° · Rotation ${Math.round(c.yaw * 180 / Math.PI)}° · Roulis ${Math.round(c.roll * 180 / Math.PI)}°`;
+    HUDX.openMenu('MAIN SUR MANETTE', 'Tenez la manette et regardez-la : déplacez la main dessinée jusqu\'à ce qu\'elle soit sur votre vraie main. Appuyez sur les boutons pour voir les doigts bouger. ' + txt, [
+      { label: 'RECULER', cb: () => { c.f -= st; save(); } }, { label: 'AVANCER', cb: () => { c.f += st; save(); } },
+      { label: 'DESCENDRE', cb: () => { c.u -= st; save(); } }, { label: 'MONTER', cb: () => { c.u += st; save(); } },
+      { label: 'VERS L\'INTÉRIEUR', cb: () => { c.s -= st; save(); } }, { label: 'VERS L\'EXTÉRIEUR', cb: () => { c.s += st; save(); } },
+      { label: 'INCLINER ↓', cb: () => { c.pitch -= rt; save(); } }, { label: 'INCLINER ↑', cb: () => { c.pitch += rt; save(); } },
+      { label: 'TOURNER ←', cb: () => { c.yaw += rt; save(); } }, { label: 'TOURNER →', cb: () => { c.yaw -= rt; save(); } },
+      { label: 'ROULIS ↺', cb: () => { c.roll += rt; save(); } }, { label: 'ROULIS ↻', cb: () => { c.roll -= rt; save(); } },
+      { label: 'RÉINITIALISER', cb: () => { Object.assign(c, { f: -0.03, u: 0, s: 0, pitch: 0, yaw: 0, roll: 0 }); save(); }, color: '#ff4455' },
+      { label: 'TERMINÉ', cb: () => (this.back ? this.back() : this.stage === 'floor' ? this.floorMenu() : this.mainMenu()), color: '#50ffa0' },
+    ]);
+  },
   // ---------- Étape 2 : pièce, meubles, portail
   mainMenu() {
     this.stage = 'room'; this.floorMesh.visible = true; this.floorMesh.position.y = World.floorY + 0.005;
@@ -1440,6 +1468,7 @@ const Setup = {
       b('REFAIRE LE SOL', () => this.floorMenu()),
       b('DIAGNOSTIC MAINS', () => HUDX.toggleDiag(), '#ffc23d'),
       b('RÉGLER LES MAINS', () => this.calMenu(), '#ffc23d'),
+      b('MAIN SUR MANETTE', () => this.padMenu(), '#ffc23d'),
       b('CORPS : ' + (Body.on ? 'OUI' : 'NON'), () => { Body.on = !Body.on; prefs.set('body', Body.on); this.mainMenu(); }),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
       b('DÉPLACER TOUT', () => { this.tool = 'moveAll'; this.say('Maintenez la gâchette : tous les meubles et la zone suivent le laser · joystick = tourner l\'ensemble · relâchez pour poser.'); }, '#50b0ff'),
@@ -1686,11 +1715,11 @@ const Setup = {
 // ============================================================ PARTIE
 const Match = {
   portal: null, rooms: [null, null], started: false,
-  begin(local) {
+  begin(local, mineOverride) {
     this.started = true; G.phase = 'wait';
     const T = portalTransform(local.portal, G.side);
     World.arena.rotation.y = -T.theta; World.arena.position.set(T.px, World.floorY, T.pz); World.arena.updateMatrixWorld(true);
-    const mine = layoutToArena(local, G.side); Zone.setup(mine, G.side);
+    const mine = mineOverride || layoutToArena(local, G.side); Zone.setup(mine, G.side);
     this.portal = buildPortal(G.side, G.side === 0 ? COL.a : COL.b); World.arena.add(this.portal);
     G.players[G.side] = G.players[G.side] || newPlayer(G.side);
     G.players[G.side].item = Local.cur;
@@ -1702,6 +1731,16 @@ const Match = {
         if (G.tuto) Tuto.start(); else HUDX.msg('ENTRAÎNEMENT', 'IA : ' + PROFILES[difficulty].name, 3, '#ffc23d');
       } else HUDX.msg(G.mode === 'public' ? 'SALON PUBLIC OUVERT' : 'PARTIE CRÉÉE', G.mode === 'public' ? 'En attente d\'un adversaire…' : 'Code à donner à votre ami : ' + Net.code, 8, '#ffc23d');
     } else Net.act({ t: 'room', L: mine });
+  },
+  // efface la partie en cours (tuto → vraie partie)
+  reset() {
+    for (const r of this.rooms) if (r) World.arena.remove(r.g); this.rooms = [null, null];
+    if (this.portal) World.arena.remove(this.portal); this.portal = null;
+    for (const p of G.players) if (p?.avatar) World.arena.remove(p.avatar);
+    for (const n of Client.nades.values()) World.arena.remove(n.obj); Client.nades.clear();
+    for (const o of Client.bars.values()) World.arena.remove(o); Client.bars.clear();
+    Object.assign(G, { players: [null, null], layouts: [null, null], baseObs: null, bot: null, grenades: [], barricades: [], scores: [0, 0], round: 0, phase: 'setup', portalOpen: false, tuto: false });
+    Client.lastPhase = null; this.started = false; Phys.rebuild();
   },
   rebuildRooms() {
     for (let s = 0; s < 2; s++) {
@@ -1792,8 +1831,23 @@ const Tuto = {
     { id: 'rules', title: 'RÈGLE D\'OR', auto: 7,
       all: 'Balles et grenades traversent le portail, toi JAMAIS : le traverser = mort. Reste dans ta zone. 4 manches gagnantes.' },
   ],
+  // Salle d'entraînement virtuelle, posée autour du joueur : le portail apparaît à 2 m devant lui
+  begin() {
+    const h = World.head, e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ'), f = V3(-Math.sin(e.y), 0, -Math.cos(e.y));
+    const local = { portal: { x: h.x + f.x * 2, z: h.z + f.z * 2, dx: -f.x, dz: -f.z }, floor: [], obs: [], ceiling: 2.6 };
+    const floor = [[-2, -0.05], [2, -0.05], [2, -3.4], [-2, -3.4]];
+    const L = { floor, ceiling: 2.6, stylized: true, tuto: true, walls: Geo.walls(floor, 2.6).filter(w => !(Math.abs(w[1]) < 0.1 && Math.abs(w[3]) < 0.1)),
+      obs: [{ shape: 'box', x: -1.45, z: -1.0, w: 0.7, d: 0.6, h: 0.9, yaw: 0.2 }, { shape: 'hex', x: 1.45, z: -1.4, w: 0.8, d: 0.8, h: 1.1, yaw: 0 }, { shape: 'plat', x: 0, z: -3.0, w: 1.6, d: 0.5, h: 0.3, yaw: 0 }] };
+    Match.begin(local, L);
+  },
+  // fin du tuto → configuration de la pièce puis vraie partie contre l'IA
+  toGame() {
+    HUDX.closeMenu(); Match.reset(); G.mode = 'solo'; Local.resetAmmo();
+    if (G.desktop) { const saved = prefs.get('room', null), dl = demoLocal(); Match.begin(saved ? fromRelative(saved, dl.portal) : dl); }
+    else Setup.start();
+  },
   start() {
-    this.on = true; this.part = 0; this.i = 0; this.enter();
+    this.on = true; this.part = 0; this.i = 0; this.enter(); this._b = null;
     if (G.desktop) this.dom();
     else { this.P = new Panel(0.78, 0.46, 900); World.scene.add(this.P.mesh); }
   },
@@ -1827,8 +1881,8 @@ const Tuto = {
   finish() {
     this.on = false; this.block = false; G.grenades = G.grenades.filter(g => !g.tuto);
     if (this.P) this.P.mesh.visible = false; if (this.el) this.el.remove();
-    HUDX.openMenu('TUTO TERMINÉ', 'Bravo ! Tu connais toutes les commandes.', [
-      { label: 'JOUER CONTRE L\'IA', cb: () => { HUDX.closeMenu(); G.tuto = false; G.mode = 'solo'; G.scores = [0, 0]; G.round = 0; G.phase = 'wait'; Host.startPrep(); }, color: '#50ffa0' },
+    HUDX.openMenu('TUTO TERMINÉ', 'Bravo ! Tu connais toutes les commandes. JOUER : tu configures ta pièce, puis la partie commence.', [
+      { label: 'JOUER CONTRE L\'IA', cb: () => this.toGame(), color: '#50ffa0' },
       { label: 'CONTINUER À S\'ENTRAÎNER', cb: () => HUDX.closeMenu() },
       { label: 'QUITTER', cb: quitToMenu }]);
   },
@@ -1854,7 +1908,7 @@ const Tuto = {
     }
     this.draw(pr, hover);
   },
-  get btns() { return this._b || (this._b = [{ label: 'PASSER L\'ÉTAPE', cb: () => this.next() }, { label: 'PASSER LA PARTIE', cb: () => this.next(true) }, { label: 'QUITTER LE TUTO', cb: () => this.finish() }]); },
+  get btns() { return this._b || (this._b = [{ label: 'PASSER L\'ÉTAPE', cb: () => this.next() }, { label: 'PASSER LA PARTIE', cb: () => this.next(true) }, { label: 'MAIN / MANETTE', cb: () => { Setup.back = () => { Setup.back = null; HUDX.closeMenu(); }; Setup.padMenu(); } }, { label: 'QUITTER LE TUTO', cb: () => this.finish() }]); },
   draw(pr, hover) {
     const key = this.part + ':' + this.i + ':' + Math.round(pr * 20) + ':' + hover; if (key === this.key) return; this.key = key;
     const P = this.P, X = P.x, W = P.c.width, H = P.c.height, st = this.step, modes = this.parts();
@@ -1866,9 +1920,9 @@ const Tuto = {
     for (const w of words) { const t = l ? l + ' ' + w : w; if (X.measureText(t).width > W * 0.9) { lines.push(l); l = w; } else l = t; } if (l) lines.push(l);
     lines.slice(0, 4).forEach((t, k) => P.text(t, 0.5, 0.34 + k * 0.085, 27, '#e6f6ff', 'center', 600));
     P.bar(0.1, 0.68, 0.8, 0.035, pr, pr >= 1 ? '#50ffa0' : '#ffc23d', 20);
-    this.btns.forEach((b, i) => { const x = 0.04 + i * 0.32, y = 0.8, w = 0.28, bh = 0.13; b.rect = [x, y, w, bh];
+    this.btns.forEach((b, i) => { const x = 0.025 + i * 0.24, y = 0.8, w = 0.22, bh = 0.13; b.rect = [x, y, w, bh];
       X.fillStyle = i === hover ? 'rgba(255,194,61,0.4)' : 'rgba(255,194,61,0.1)'; X.fillRect(x * W, y * H, w * W, bh * H); X.strokeStyle = '#ffc23d'; X.lineWidth = 3; X.strokeRect(x * W, y * H, w * W, bh * H);
-      P.text(b.label, x + w / 2, y + bh / 2, 22, '#e6f6ff'); });
+      P.text(b.label, x + w / 2, y + bh / 2, 19, '#e6f6ff'); });
     P.commit();
   },
   dom() {
@@ -1911,7 +1965,7 @@ const Body = {
     const S = Input.state || {}, h = (side === 'right') === Input.mainRight ? S.main : S.off;
     if (!h || h.tracked === false || h.isHand) return null;
     const q = h.gq || h.q, back = V3(0, 0.25, 1).normalize().applyQuaternion(q); // manette : l'avant-bras prolonge la poignée
-    return { wrist: (h.gpos || h.pos).clone().addScaledVector(back, 0.06), back };
+    return { wrist: h.padWrist ? h.padWrist.clone() : (h.gpos || h.pos).clone().addScaledVector(back, 0.06), back };
   },
   update(frame, dt) {
     if (G.desktop) { this.flatFeet(); return; } this.init();
@@ -2136,6 +2190,7 @@ function step(t, frame) {
     if (pose) { const p = pose.transform.position, o = pose.transform.orientation; World.head.set(p.x, p.y, p.z); World.headQ.set(o.x, o.y, o.z, o.w); }
   } else { World.head.copy(World.camera.position); World.headQ.copy(World.camera.quaternion); }
   Input.update(dt, frame); try { Body.update(frame, dt); } catch (e) { console.error(e); }
+  if (G.tutoPending && r.xr.isPresenting && World.head.y > 0.5) { G.tutoPending = false; G.netReady.then(() => Tuto.begin()); }
   if (Setup.active) Setup.update(frame);
   else if (Match.started) {
     updateMyPose(); try { Tuto.update(dt); MenuBtn.update(); } catch (e) { console.error(e); } Local.update(dt); Zone.update(dt);
@@ -2181,12 +2236,12 @@ async function start(mode) {
     World.renderer.xr.setReferenceSpaceType('local-floor'); await World.renderer.xr.setSession(session);
     World.renderer.xr.setFoveation?.(1);
     session.addEventListener('end', () => location.reload()); Input.bindSession(session);
-    Setup.start();
+    if (G.tuto) G.tutoPending = true; else Setup.start();
   } else {
     G.desktop = true; Flat.init(); World.renderer.domElement.style.display = 'block'; World.renderer.domElement.style.position = 'fixed'; World.renderer.domElement.style.inset = '0'; document.getElementById('deskHelp').style.display = IS_MOBILE ? 'none' : 'block';
     const saved = prefs.get('room', null), dl = demoLocal();
     try { await G.netReady; } catch { return; }
-    Match.begin(saved ? fromRelative(saved, dl.portal) : dl);
+    if (G.tuto) Tuto.begin(); else Match.begin(saved ? fromRelative(saved, dl.portal) : dl);
   }
 }
 function quitToMenu() { Net.close(); const s = World.renderer.xr.getSession(); if (s) s.end(); else location.reload(); }
