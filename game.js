@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v19';
+const VERSION = 'v20';
 const CHANGES = [
+  ['v20', 'Corps entier : bras, jambes, pieds (réels sur Meta si dispo, estimés sinon) · mains visibles même avec les manettes · point devant la manette supprimé'],
   ['v19', 'Manettes prioritaires : les mains se coupent dès qu\'une manette est active · réglage (position + rotation) des mains'],
   ['v18', 'Main entière affichée (doigts) · position = paume, direction = poignet : ouvrir/fermer la main ne bouge plus la visée'],
   ['v17', 'Diagnostic complet des mains · position par articulations / grip · option « forcer le suivi des mains » et mode VR'],
@@ -479,8 +480,19 @@ const Input = {
         if (!pose && x.targetRaySpace && x.targetRayMode !== 'gaze' && x.targetRayMode !== 'screen') { pose = frame.getPose(x.targetRaySpace, ref); if (pose) via = 'rayon'; }
         if (!pose && x.gripSpace) { pose = frame.getPose(x.gripSpace, ref); if (pose) via = 'grip'; }
         h.via = via; h.mode = x.targetRayMode;
+        h.gpos = null; if (!x.hand && x.gripSpace) { const gp = frame.getPose(x.gripSpace, ref); if (gp) h.gpos = V3(gp.transform.position.x, gp.transform.position.y, gp.transform.position.z); }
         if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); if (x.hand) this.applyCal(h.pos, h.q); h.seen = now(); h.tracked = true; } else h.tracked = false;
       }
+    }
+    // Mains visibles en permanence (même manette en main), quel que soit l'appareil utilisé pour jouer
+    this.handPos = {};
+    if (session && frame && ref) {
+      const seen = new Set();
+      for (const x of session.inputSources) if (x.hand && x.hand.get) {
+        const side = x.handedness === 'left' ? 'left' : 'right'; if (seen.has(side)) continue; seen.add(side);
+        const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {}); this.skeleton(sk, x.hand, frame, ref); this.handPos[side] = sk.palm;
+      }
+      for (const side of ['left', 'right']) { const sk = this.skel?.[side]; if (sk && sk.sk) sk.sk.joints.visible = sk.sk.bones.visible = seen.has(side); }
     }
     const st = {};
     for (const side of ['left', 'right']) {
@@ -508,7 +520,6 @@ const Input = {
     const tips = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'].map(P), was = h.pinch || [false, false, false, false];
     h.pinch = tips.map((t, i) => !!t && (t.distanceTo(thumb) < (was[i] ? 0.035 : 0.018)));
     // une seule action à la fois (le pincement le plus net), sauf index + majeur
-    this.skeleton(h, hand, frame, ref);
     const [ix, md, rg, pk] = h.pinch;
     const b = [ix && !md, md && !ix, false, ix && md, rg && !ix && !md, pk && !ix && !md && !rg];
     h.isHand = true; return b;
@@ -535,7 +546,8 @@ const Input = {
     const a = h.sk.bones.geometry.attributes.position; let n = 0;
     for (const f of F) { const c = chain(f); for (let k = 0; k + 1 < c.length; k++) { const p0 = pos[c[k]], p1 = pos[c[k + 1]]; if (p0 && p1 && n < 48) { a.array.set(p0.toArray(), n * 3); a.array.set(p1.toArray(), n * 3 + 3); n += 2; } } }
     a.needsUpdate = true; h.sk.bones.geometry.setDrawRange(0, n);
-    const pressed = h.pinch && h.pinch.some(Boolean); h.sk.joints.material.color.setHex(pressed ? 0x80ffb0 : 0x9fe8ff);
+    if (pos.wrist) { const k = pos['middle-finger-phalanx-proximal'] || pos.wrist; h.palm = pos.wrist.clone().lerp(k, 0.5); }
+    const pinch = pos['thumb-tip'] && pos['index-finger-tip'] && pos['thumb-tip'].distanceTo(pos['index-finger-tip']) < 0.02; h.sk.joints.material.color.setHex(pinch ? 0x80ffb0 : 0x9fe8ff);
   },
   // Lueur autour de chaque main + laser (la « tige ») pour voir où l'on vise
   viz(side, h) {
@@ -545,10 +557,10 @@ const Input = {
       World.scene.add(ray); return { glow, ray };
     })());
     const pressed = h.btn && (h.btn[0] || h.btn[1]);
-    const ok = h.tracked !== false; V.glow.position.copy(h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = ok;
+    const ok = h.tracked !== false; V.glow.position.copy(h.gpos || h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = ok;
     const isMain = (side === 'right') === this.mainRight, long = Setup.active || HUDX.menuOpen;
     V.ray.visible = ok && (isMain || long);
-    if (h.sk) h.sk.joints.visible = h.sk.bones.visible = ok && !!h.src.hand && !this.usingPads; V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
+    V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
     V.ray.material.color.setHex(pressed ? 0x50ffa0 : 0x66ddff);
   },
   down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
@@ -1364,6 +1376,7 @@ const Setup = {
       b('REFAIRE LE SOL', () => this.floorMenu()),
       b('DIAGNOSTIC MAINS', () => HUDX.toggleDiag(), '#ffc23d'),
       b('RÉGLER LES MAINS', () => this.calMenu(), '#ffc23d'),
+      b('CORPS : ' + (Body.on ? 'OUI' : 'NON'), () => { Body.on = !Body.on; prefs.set('body', Body.on); this.mainMenu(); }),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
       b('DÉPLACER TOUT', () => { this.tool = 'moveAll'; this.say('Maintenez la gâchette : tous les meubles et la zone suivent le laser · joystick = tourner l\'ensemble · relâchez pour poser.'); }, '#50b0ff'),
       b('ENREGISTRER', () => { if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; } prefs.set('room', toRelative(this.local)); Audio.play('place'); this.say('Pièce enregistrée : elle sera reprise au prochain lancement.'); }, '#50ffa0'),
@@ -1653,6 +1666,65 @@ function updateMyPose() {
   me.item = Local.cur; me.shieldUp = Local.shieldUp; updateShieldPos(me);
 }
 
+// ============================================================ CORPS ENTIER (bras, jambes, pieds)
+// Meta : vraies articulations si le navigateur expose le suivi du corps (« body-tracking »).
+// Sinon : corps estimé à partir de la tête et des mains (bras par cinématique inverse, jambes et pieds posés au sol).
+const Body = {
+  on: prefs.get('body', true), feet: null, j: null, l: null, real: false,
+  init() {
+    if (this.j) return;
+    this.j = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffb060, transparent: true, opacity: 0.8, depthTest: false }), 40); this.j.frustumCulled = false; this.j.renderOrder = 43;
+    this.l = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(80 * 3), 3)), new THREE.LineBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.7, depthTest: false })); this.l.frustumCulled = false; this.l.renderOrder = 42;
+    World.scene.add(this.j, this.l);
+  },
+  ik(a, target, l1, l2, pole) {
+    const d = target.clone().sub(a), len = Math.max(0.05, Math.min(d.length(), l1 + l2 - 1e-3)), dir = d.normalize();
+    const x = (l1 * l1 - l2 * l2 + len * len) / (2 * len), h = Math.sqrt(Math.max(0, l1 * l1 - x * x));
+    const side = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+    return a.clone().addScaledVector(dir, x).addScaledVector(side, h);
+  },
+  update(frame) {
+    if (G.desktop) return; this.init();
+    this.j.visible = this.l.visible = this.on; if (!this.on) return;
+    const pts = [], segs = [], add = (v, r = 0.02) => pts.push([v, r]), seg = (a, b) => segs.push(a, b);
+    const ref = World.renderer.xr.getReferenceSpace();
+    if (frame && frame.body && ref) { // vrai suivi du corps (Meta)
+      const P = {}; let last = null;
+      for (const [name, space] of frame.body) { if (/toe|metatarsal|hand-|thumb|finger/i.test(name)) continue; const p = frame.getPose(space, ref); if (!p) continue; const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); P[name] = v; add(v, 0.018); if (last && last.distanceTo(v) < 0.45) seg(last, v); last = v; }
+      if (Object.keys(P).length > 5) { this.draw(pts, segs); this.real = true; return; }
+      pts.length = 0; segs.length = 0;
+    }
+    this.real = false;
+    const fy = World.floorY, head = World.head.clone(), e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ');
+    const yaw = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, e.y, 0)), fwd = V3(0, 0, -1).applyQuaternion(yaw), right = V3(1, 0, 0).applyQuaternion(yaw);
+    const H = Math.max(1.0, head.y - fy), neck = head.clone().addScaledVector(fwd, -0.08).add(V3(0, -0.13, 0));
+    const pelvis = V3(neck.x, fy + H * 0.53, neck.z).addScaledVector(fwd, -0.02);
+    const sh = [neck.clone().addScaledVector(right, -0.18).add(V3(0, -0.04, 0)), neck.clone().addScaledVector(right, 0.18).add(V3(0, -0.04, 0))];
+    const hips = [pelvis.clone().addScaledVector(right, -0.1), pelvis.clone().addScaledVector(right, 0.1)];
+    if (!this.feet) this.feet = hips.map(h => V3(h.x, fy, h.z));
+    hips.forEach((h, i) => { const tgt = V3(h.x, fy, h.z).addScaledVector(fwd, 0.04); if (this.feet[i].distanceTo(tgt) > 0.28) this.feet[i].lerp(tgt, 0.35); this.feet[i].y = fy; });
+    const S = Input.state || {}, left = Input.mainRight ? S.off : S.main, rightH = Input.mainRight ? S.main : S.off;
+    const hands = [Input.handPos?.left || (left && left.tracked !== false ? (left.gpos || left.pos) : null), Input.handPos?.right || (rightH && rightH.tracked !== false ? (rightH.gpos || rightH.pos) : null)];
+    add(head, 0.03); add(neck, 0.02); add(pelvis, 0.025); seg(head, neck); seg(neck, pelvis);
+    for (let i = 0; i < 2; i++) {
+      const hand = hands[i] ? hands[i].clone() : sh[i].clone().add(V3(0, -0.55, 0)).addScaledVector(right, i ? 0.05 : -0.05);
+      const elbow = this.ik(sh[i], hand, 0.3, 0.28, V3(0, -1, 0).addScaledVector(right, i ? 0.6 : -0.6).addScaledVector(fwd, -0.3));
+      const knee = this.ik(hips[i], this.feet[i], 0.44, 0.44, fwd.clone().add(V3(0, 0.1, 0)));
+      add(sh[i]); add(elbow); add(hand, 0.018); add(hips[i]); add(knee); add(this.feet[i], 0.03);
+      seg(neck, sh[i]); seg(sh[i], elbow); seg(elbow, hand); seg(pelvis, hips[i]); seg(hips[i], knee); seg(knee, this.feet[i]);
+      seg(this.feet[i], this.feet[i].clone().addScaledVector(fwd, 0.16)); // pied (sans orteils)
+    }
+    this.draw(pts, segs);
+  },
+  draw(pts, segs) {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(); let n = 0;
+    for (const [v, r] of pts) if (n < 40) { m.compose(v, q, V3(r, r, r)); this.j.setMatrixAt(n++, m); }
+    this.j.count = n; this.j.instanceMatrix.needsUpdate = true;
+    const a = this.l.geometry.attributes.position; let k = 0; for (const v of segs) if (k < 80) { a.array.set(v.toArray(), k * 3); k++; }
+    a.needsUpdate = true; this.l.geometry.setDrawRange(0, k);
+  },
+};
+
 // ============================================================ MODE ÉCRAN : PC (souris verrouillée) et TÉLÉPHONE (commandes tactiles)
 const Flat = {
   el: null,
@@ -1739,7 +1811,7 @@ function step(t, frame) {
     const pose = frame.getViewerPose(r.xr.getReferenceSpace());
     if (pose) { const p = pose.transform.position, o = pose.transform.orientation; World.head.set(p.x, p.y, p.z); World.headQ.set(o.x, o.y, o.z, o.w); }
   } else { World.head.copy(World.camera.position); World.headQ.copy(World.camera.quaternion); }
-  Input.update(dt, frame);
+  Input.update(dt, frame); try { Body.update(frame); } catch (e) { console.error(e); }
   if (Setup.active) Setup.update(frame);
   else if (Match.started) {
     updateMyPose(); Local.update(dt); Zone.update(dt);
@@ -1767,7 +1839,7 @@ async function start(mode) {
   const xm = document.getElementById('xrmode')?.value || 'auto', force = document.getElementById('forceHands')?.checked;
   const want = xm === 'vr' && xrCaps.vr ? 'immersive-vr' : xm === 'ar' && xrCaps.ar ? 'immersive-ar' : xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
   if (want) {
-    try { session = await navigator.xr.requestSession(want, { requiredFeatures: force ? ['local-floor', 'hand-tracking'] : ['local-floor'], handTracking: { frequencyHint: 'high' }, ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking'] }) }); }
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: force ? ['local-floor', 'hand-tracking'] : ['local-floor'], handTracking: { frequencyHint: 'high' }, ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking', 'body-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking'] }) }); }
     catch (e) { return showOverlay('Impossible de démarrer la session XR', (force ? 'Le navigateur refuse le suivi des mains obligatoire : il ne le prend probablement pas en charge. Décochez « Forcer le suivi des mains ». ' : '') + e.message, true); }
   }
   UI.landing.style.display = 'none';
@@ -1821,4 +1893,4 @@ UI.ovB.onclick = () => location.reload();
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body };
