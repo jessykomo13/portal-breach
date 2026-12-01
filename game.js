@@ -1020,11 +1020,16 @@ const HUDX = {
     });
     P.commit();
   },
+  onMenu(h) { // le rayon touche-t-il le panneau ?
+    if (!this.menuOpen || !h) return false; const o = h.pos, d = V3(0, 0, -1).applyQuaternion(h.q), m = this.menu.mesh, n = V3(0, 0, 1).applyQuaternion(m.quaternion), den = d.dot(n);
+    if (Math.abs(den) < 1e-4) return false; const t = m.position.clone().sub(o).dot(n) / den; if (t <= 0) return false;
+    const q = m.worldToLocal(o.clone().addScaledVector(d, t)); return Math.abs(q.x) < this.menu.w / 2 + 0.03 && Math.abs(q.y) < this.menu.h / 2 + 0.03;
+  },
   pointMenu() { // rayon de la main de tir sur le panneau
     const h = Input.state?.main; if (!h || !this.menuOpen) return;
     const o = h.pos, d = V3(0, 0, -1).applyQuaternion(h.q), m = this.menu.mesh, n = V3(0, 0, 1).applyQuaternion(m.quaternion);
     const den = d.dot(n); let hover = -1;
-    if (Math.abs(den) > 1e-4) { const t = m.position.clone().sub(o).dot(n) / den; if (t > 0) { const p = m.worldToLocal(o.clone().addScaledVector(d, t)); const u = p.x / this.menu.w + 0.5, v = 0.5 - p.y / this.menu.h; this.buttons.forEach((b, i) => { const [x, y, w, hh] = b.rect; if (u >= x && u <= x + w && v >= y && v <= y + hh) hover = i; }); } }
+    if (Math.abs(den) > 1e-4) { const t = m.position.clone().sub(o).dot(n) / den; if (t > 0) { const p = m.worldToLocal(o.clone().addScaledVector(d, t)); const u = p.x / this.menu.w + 0.5, v = 0.5 - p.y / this.menu.h; let bd = 0.03; this.buttons.forEach((b, i) => { const [x, y, w, hh] = b.rect, dx = Math.max(x - u, 0, u - x - w), dy = Math.max(y - v, 0, v - y - hh), dd = Math.hypot(dx, dy); if (dd <= bd) { bd = dd; hover = i; } }); } }
     if (hover !== this.hover) { this.hover = hover; this.drawMenu(); if (hover >= 0) { Audio.play('hover', null, 0.3); Input.pulse('main', 0.1, 10); } }
     if (G.desktop && hover < 0) hover = this.hover;
     if (hover >= 0 && Input.down(h, 0)) { Audio.play('click'); const b = this.buttons[hover]; b.cb(); }
@@ -1063,11 +1068,11 @@ const HUDX = {
 // ============================================================ CONFIGURATION DE LA PIÈCE (en XR)
 // Grille de hauteur : sert à détecter automatiquement les meubles dans la zone (capteur de profondeur ou balayage manette)
 class HeightGrid {
-  constructor(poly, cell = 0.08) { const b = Geo.bounds(poly); this.b = b; this.cell = cell; this.w = Math.ceil(b.w / cell) + 1; this.h = Math.ceil(b.d / cell) + 1; this.v = new Float32Array(this.w * this.h); this.n = new Uint16Array(this.w * this.h); this.poly = poly; }
-  add(x, y, z) {
-    if (y < 0.15 || y > 2.3) return;
+  constructor(poly, cell = 0.08, margin = 1.5) { const b0 = Geo.bounds(poly), b = { x0: b0.x0 - margin, z0: b0.z0 - margin, x1: b0.x1 + margin, z1: b0.z1 + margin, w: b0.w + 2 * margin, d: b0.d + 2 * margin }; this.b = b; this.cell = cell; this.w = Math.ceil(b.w / cell) + 1; this.h = Math.ceil(b.d / cell) + 1; this.v = new Float32Array(this.w * this.h); this.n = new Uint16Array(this.w * this.h); this.poly = poly; }
+  add(x, y, z, strict = false) {
+    if (y < 0.1 || y > 2.3) return;
     const i = Math.floor((x - this.b.x0) / this.cell), j = Math.floor((z - this.b.z0) / this.cell); if (i < 0 || j < 0 || i >= this.w || j >= this.h) return;
-    if (Geo.sdist([x, z], this.poly) < 0.12) return; // ignore les murs
+    if (strict && Geo.sdist([x, z], this.poly) < 0.12) return; // capteur : ignore les murs
     const k = i * this.h + j; this.v[k] = Math.max(this.v[k], y); this.n[k] = Math.min(65000, this.n[k] + 1);
   }
   brush(x, y, z, r) { for (let dx = -r; dx <= r; dx += this.cell * 0.7) for (let dz = -r; dz <= r; dz += this.cell * 0.7) if (dx * dx + dz * dz <= r * r) { this.add(x + dx, y, z + dz); this.add(x + dx, y, z + dz); this.add(x + dx, y, z + dz); } }
@@ -1143,7 +1148,7 @@ const Setup = {
     const b = (label, cb, color) => ({ label, cb, color });
     HUDX.openMenu('ZONE DE JEU', this.info, [
       b('PLACER LE PORTAIL', () => { this.tool = 'portal'; this.say('Visez le sol + gâchette.'); }, '#c050ff'),
-      b('TRACER LA ZONE', () => { this.tool = 'zone'; this.clicks = []; this.say('Cliquez les coins de la zone au sol, puis A/X pour fermer.'); }),
+      b('TRACER LA ZONE', () => { this.tool = 'zone'; this.clicks = []; this.say('Cliquez les coins de la zone au sol, puis recliquez le 1er point (orange) pour fermer · B = annuler le point.'); }),
       b('SCANNER LES MEUBLES', () => this.startScan(), '#ffc23d'),
       b('IMPORTER (CASQUE)', () => this.importSensors()),
       b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
@@ -1189,10 +1194,16 @@ const Setup = {
     }
     if (this.tool === 'delete') { this.deleteStep(h); return; }
     if (this.tool === 'height') { this.heightStep(h); return; }
-    const p = this.floorHit(), overMenu = HUDX.hover >= 0;
+    const p = this.floorHit(), overMenu = HUDX.hover >= 0 || HUDX.onMenu(h);
+    if ((this.tool === 'poly' || this.tool === 'zone') && this.clicks.length >= 3 && Input.down(h, 0) && !overMenu) {
+      const f = this.clicks[0].clone(); f.y = World.floorY + 0.02;
+      const d = V3(0, 0, -1).applyQuaternion(h.q), toF = f.clone().sub(h.pos), along = toF.dot(d), rayDist = along > 0 ? toF.sub(d.clone().multiplyScalar(along)).length() : 99;
+      if (rayDist < 0.25 || (p && Math.hypot(p.x - f.x, p.z - f.z) < 0.4)) { this.tool === 'poly' ? this.closePoly() : this.closeZone(); return; }
+    }
+    if (this.tool === 'zone' && Input.down(h, 4) && this.clicks.length >= 3) { this.closeZone(); return; }
     this.ghost.visible = this.tool === 'portal' && !!p;
     if (p && this.tool === 'portal') { const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize(); this.ghost.position.set(p.x, World.floorY + RY, p.z); this.ghost.rotation.y = Math.atan2(dir.x, dir.z); }
-    if (!p || overMenu || !Input.down(h, 0)) { if (this.tool === 'zone' && Input.down(h, 4) && this.clicks.length >= 3) { this.local.floor = this.clicks.map(c => [c.x, c.z]); this.clicks = []; this.tool = 'none'; this.say('Zone tracée. Scannez maintenant les meubles.'); this.preview(); } return; }
+    if (!p || overMenu || !Input.down(h, 0)) return;
     Audio.play('place', null, 0.5); Input.pulse('main', 0.4, 40);
     if (this.tool === 'portal') {
       const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize();
@@ -1202,10 +1213,13 @@ const Setup = {
       if (this.local.floor.length < 3) this.local.floor = fromRelative({ floor: [[-1.75, 0], [-1.75, 4.2], [1.75, 4.2], [1.75, 0]], obs: [] }, portal).floor;
       this.say(saved ? 'Portail placé, meubles replacés. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : tracez-la si besoin, puis SCANNER LES MEUBLES.');
     } else if (this.tool === 'poly') {
-      if (this.clicks.length >= 3 && Math.hypot(p.x - this.clicks[0].x, p.z - this.clicks[0].z) < 0.15) { this.closePoly(); return; }
       this.clicks.push(p); this.say(this.clicks.length < 3 ? `Point ${this.clicks.length} posé. Continuez le contour.` : `Point ${this.clicks.length} posé. Recliquez le 1er point (orange) pour fermer · B = annuler le point.`);
-    } else this.clicks.push(p);
+    } else { this.clicks.push(p); if (this.tool === 'zone') this.say(`Coin ${this.clicks.length} posé.` + (this.clicks.length >= 3 ? ' Recliquez le 1er point (orange) pour fermer.' : '')); }
     this.preview();
+  },
+  closeZone() {
+    this.local.floor = this.clicks.map(c => [c.x, c.z]); this.clicks = []; this.tool = 'none'; this.grid = null;
+    Audio.play('click'); Input.pulse('main', 0.5, 60); this.say('Zone tracée. Scannez maintenant les meubles.'); this.preview();
   },
   closePoly() {
     const pts = this.clicks.map(c => [c.x, c.z]), b = Geo.bounds(pts);
@@ -1265,7 +1279,7 @@ const Setup = {
           const u = (xx + 0.5) / 28, v = (yy + 0.5) / 28; let dm = 0; try { dm = di.getDepthInMeters(u, v); } catch { }
           if (!(dm > 0.2 && dm < 6)) continue;
           const dir = V3(u * 2 - 1, 1 - v * 2, 1).applyMatrix4(inv); dir.multiplyScalar(-dm / dir.z);
-          const w = dir.applyMatrix4(cam); g.add(w.x, w.y - fy, w.z);
+          const w = dir.applyMatrix4(cam); g.add(w.x, w.y - fy, w.z, true);
         }
         this.dirty = true;
       }
@@ -1316,7 +1330,7 @@ const Setup = {
     const holo = M.add(0x3fa0ff, 0.25);
     this.local.obs.forEach((o, i) => { const m = mesh(obstacleGeo(o), M.add(0x3fa0ff, 0.3), this.group, o.x, 0, o.z); m.userData.obs = i; m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); });
     const pts = this.local.floor.map(([x, z]) => V3(x, 0.01, z)); if (pts.length > 2) this.group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x50ffa0 })));
-    this.clicks.forEach((c, i) => mesh(new THREE.SphereGeometry(i === 0 ? 0.06 : 0.03), M.glow(i === 0 ? 0xff8020 : 0xffc23d), this.group, c.x, 0.02, c.z));
+    this.clicks.forEach((c, i) => mesh(new THREE.SphereGeometry(i === 0 && this.clicks.length >= 3 ? 0.1 : i === 0 ? 0.06 : 0.03), M.glow(i === 0 ? 0xff8020 : 0xffc23d), this.group, c.x, 0.02, c.z));
     if (this.clicks.length > 1) this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(this.clicks.map(c => V3(c.x, 0.02, c.z))), new THREE.LineBasicMaterial({ color: 0xffc23d })));
     if (this.local.portal) { const p = this.local.portal, r = mesh(new THREE.TorusGeometry(1, 0.04, 8, 64), M.add(0xc050ff, 0.9), this.group, p.x, RY, p.z); r.scale.set(RX, RY, 1); r.rotation.y = Math.atan2(p.dx, p.dz); }
   },
@@ -1459,4 +1473,4 @@ UI.ovB.onclick = () => location.reload();
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX };
