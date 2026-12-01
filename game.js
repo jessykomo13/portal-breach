@@ -1,0 +1,1268 @@
+// PORTAL BREACH — version WebXR (Three.js). Tout le jeu tient dans ce fichier.
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// ============================================================ CONSTANTES
+const PW = 2.2, PH = 2.3, RX = PW / 2, RY = PH / 2;       // portail elliptique, base au sol
+const MAXHP = 100, PREP = 25, COMBAT = 100, ROUNDEND = 6, WIN_ROUNDS = 4;
+const SEAL_TIME = 6, SURGE_AT = 50, SURGE_TIME = 5;
+const SIDE_SIGN = s => (s === 0 ? -1 : 1);                 // côté 0 (hôte) : z<0 · côté 1 : z>0
+const COL = { a: 0x3fe0ff, b: 0xff3d9a, amb: 0xffc23d, danger: 0xff4455 };
+const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const now = () => performance.now() / 1000;
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const insideAperture = (x, y, shrink = 0) => { const dx = x / (RX - shrink), dy = (y - RY) / (RY - shrink); return dx * dx + dy * dy <= 1; };
+
+const WEAPONS = {
+  pistol:  { name: 'Pistolet VX-9', dmg: 22, head: 2, rate: 5, auto: false, pellets: 1, spread: 0.8, range: 60, mag: 12, reserve: 5, shells: false, pump: false, recoil: 6, hap: [0.5, 40], color: 0x66ccff, sfx: 'pistol' },
+  rifle:   { name: 'AR-Nova', dmg: 16, head: 2, rate: 10, auto: true, pellets: 1, spread: 1.4, range: 60, mag: 30, reserve: 4, shells: false, pump: false, recoil: 2.5, hap: [0.35, 30], color: 0xffb040, sfx: 'rifle' },
+  sniper:  { name: 'Lancet', dmg: 75, head: 2.5, rate: 0.9, auto: false, pellets: 1, spread: 0.05, range: 120, mag: 5, reserve: 3, shells: false, pump: false, recoil: 12, hap: [1, 110], color: 0x40ffa0, sfx: 'sniper' },
+  shotgun: { name: 'Breacher', dmg: 11, head: 2, rate: 1.4, auto: false, pellets: 8, spread: 5.5, range: 25, mag: 6, reserve: 18, shells: true, pump: true, recoil: 14, hap: [1, 90], color: 0xff6040, sfx: 'shotgun' },
+};
+const GADGETS = ['frag', 'smoke', 'medkit', 'barricade'];
+
+// ============================================================ ÉTAT GLOBAL
+const UI = {
+  landing: document.getElementById('landing'), overlay: document.getElementById('overlay'),
+  ovT: document.getElementById('ovT'), ovP: document.getElementById('ovP'), ovB: document.getElementById('ovB'),
+};
+const prefs = {
+  get(k, d) { try { const v = localStorage.getItem('pb_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('pb_' + k, JSON.stringify(v)); } catch { } },
+};
+let difficulty = prefs.get('diff', 1);
+const G = {
+  mode: null, isHost: true, side: 0, xr: false, ar: false, desktop: false,
+  phase: 'setup', layouts: [null, null], players: [null, null], round: 0, scores: [0, 0],
+  phaseEnd: 0, portalOpen: false, reopenAt: 0, surgeDone: false, sealUsed: [false, false],
+  lastWinner: -1, lastReason: '', grenades: [], barricades: [], nextId: 1, net: null, bot: null,
+};
+
+// ============================================================ AUDIO SYNTHÉTISÉ
+const Audio = (() => {
+  let ctx = null, master = null;
+  const buffers = {};
+  function init() {
+    if (ctx) return; ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain(); master.gain.value = 0.8; master.connect(ctx.destination);
+    const R = ctx.sampleRate;
+    const make = (len, f) => { const b = ctx.createBuffer(1, Math.ceil(len * R), R); const d = b.getChannelData(0); let st = { lp: 0 }; for (let i = 0; i < d.length; i++) d[i] = clamp(f(i / R, st), -1, 1); return b; };
+    const N = () => Math.random() * 2 - 1;
+    const shot = (len, dec, lp, hz, g) => make(len, (t, s) => { s.lp += (N() - s.lp) * lp; return (s.lp * Math.exp(-t * dec) * 1.4 + Math.sin(2 * Math.PI * hz * t * (1 - t * 2)) * Math.exp(-t * dec * 0.6) * 0.8 + (t < 0.004 ? N() * 0.6 : 0)) * g; });
+    const click = (f, len) => make(len, t => (Math.sin(2 * Math.PI * f * t) * 0.5 + N() * 0.5) * Math.exp(-t * 90) * 0.8);
+    const tone = (f0, f1, len, v = 0.4) => make(len, t => { const k = t / len, f = lerp(f0, f1, k); return (Math.sin(2 * Math.PI * f * t) + 0.3 * Math.sin(4 * Math.PI * f * t)) * Math.min(1, t * 80) * (1 - k) * v; });
+    Object.assign(buffers, {
+      pistol: shot(0.35, 22, 0.55, 140, 0.9), rifle: shot(0.4, 18, 0.6, 110, 1), sniper: shot(1.1, 6, 0.7, 70, 1), shotgun: shot(0.7, 9, 0.35, 60, 1),
+      empty: click(2200, 0.08), magout: click(900, 0.15), magin: click(1300, 0.12), rack: click(700, 0.2), pump: click(450, 0.25), shell: click(1600, 0.1),
+      boom: make(2, (t, s) => { s.lp += (N() - s.lp) * 0.08; return s.lp * 3 * Math.exp(-t * 2.2) + Math.sin(2 * Math.PI * 45 * t) * Math.exp(-t * 3) * 0.7; }),
+      smoke: make(2.2, (t, s) => { s.lp += (N() - s.lp) * 0.3; return s.lp * 0.4 * Math.min(1, t * 10) * Math.exp(-t * 1.2); }),
+      open: tone(80, 520, 1.3, 0.5), close: tone(520, 60, 1.1, 0.5), hover: tone(1400, 1600, 0.05, 0.12), click: tone(900, 1800, 0.09, 0.3),
+      hit: tone(2400, 1900, 0.07, 0.35), hurt: tone(220, 90, 0.3, 0.5), heal: tone(400, 900, 0.6, 0.3), shield: tone(300, 300, 0.2, 0.2),
+      place: tone(200, 700, 0.25, 0.4), round: tone(440, 880, 0.6, 0.4), win: tone(520, 1040, 1.2, 0.4), lose: tone(400, 150, 1.2, 0.4), warn: tone(880, 880, 0.15, 0.3),
+    });
+  }
+  function play(name, pos, vol = 1) {
+    if (!ctx || !buffers[name]) return;
+    const src = ctx.createBufferSource(); src.buffer = buffers[name]; src.playbackRate.value = 1 + (Math.random() - 0.5) * 0.08;
+    const g = ctx.createGain(); let v = vol;
+    if (pos && World.head) { const d = pos.distanceTo(World.head); v *= clamp(1.2 / (0.6 + d * 0.35), 0.05, 1); }
+    g.gain.value = v; src.connect(g); g.connect(master); src.start();
+  }
+  return { init, play, resume: () => ctx && ctx.resume() };
+})();
+
+// ============================================================ GÉOMÉTRIE 2D
+const Geo = {
+  bounds(p) { let a = [Infinity, Infinity], b = [-Infinity, -Infinity]; for (const [x, z] of p) { a[0] = Math.min(a[0], x); a[1] = Math.min(a[1], z); b[0] = Math.max(b[0], x); b[1] = Math.max(b[1], z); } return { x0: a[0], z0: a[1], x1: b[0], z1: b[1], cx: (a[0] + b[0]) / 2, cz: (a[1] + b[1]) / 2, w: b[0] - a[0], d: b[1] - a[1] }; },
+  inside(pt, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, zi] = poly[i], [xj, zj] = poly[j]; if ((zi > pt[1]) !== (zj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - zi) / (zj - zi) + xi) c = !c; } return c; },
+  sdist(pt, poly) { if (poly.length < 3) return -99; let best = Infinity; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; const abx = b[0] - a[0], abz = b[1] - a[1]; const t = clamp(((pt[0] - a[0]) * abx + (pt[1] - a[1]) * abz) / Math.max(1e-6, abx * abx + abz * abz), 0, 1); best = Math.min(best, Math.hypot(pt[0] - a[0] - abx * t, pt[1] - a[1] - abz * t)); } return Geo.inside(pt, poly) ? best : -best; },
+  clipZ(poly, sign) { // garde z*sign >= 0
+    const out = []; const ix = (a, b) => { const t = a[1] / (a[1] - b[1]); return [lerp(a[0], b[0], t), 0]; };
+    for (let i = 0; i < poly.length; i++) { const c = poly[i], p = poly[(i + poly.length - 1) % poly.length]; const ci = c[1] * sign >= 0, pi = p[1] * sign >= 0; if (ci) { if (!pi) out.push(ix(p, c)); out.push(c); } else if (pi) out.push(ix(p, c)); }
+    return out;
+  },
+  walls(poly, h) { const w = []; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; if (Math.abs(a[1]) < 0.02 && Math.abs(b[1]) < 0.02) continue; if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.1) w.push([a[0], a[1], b[0], b[1], h]); } return w; },
+};
+
+// Arène IA générée (déterministe), dans l'espace arène, côté 1
+function genArena(seed) {
+  const R = rng(seed), r = (a, b) => a + R() * (b - a);
+  const W = 7, D = 7.5, hw = W / 2;
+  const L = { floor: [[-hw, 0], [-hw, D], [hw, D], [hw, 0]], ceiling: 3.2, stylized: true, obs: [] };
+  L.walls = Geo.walls(L.floor, L.ceiling);
+  const shapes = ['box', 'tri', 'col', 'hex', 'bar', 'box', 'hex', 'bar'];
+  for (const rowZ of [1.8, 3.3, 4.8, 6.2]) {
+    const n = 2 + Math.floor(R() * 2);
+    for (let i = 0; i < n; i++) for (let k = 0; k < 12; k++) {
+      const shape = shapes[Math.floor(R() * shapes.length)]; let w, h, d, yaw = r(-0.4, 0.4);
+      if (shape === 'box') { w = r(0.7, 1.2); h = r(0.9, 1.3); d = r(0.7, 1); }
+      else if (shape === 'tri') { w = d = r(1, 1.4); h = r(1, 1.4); }
+      else if (shape === 'col') { w = d = r(0.45, 0.65); h = 3.2; }
+      else if (shape === 'hex') { w = d = r(0.9, 1.3); h = r(1, 1.5); }
+      else { w = r(1.4, 2); h = r(1, 1.2); d = 0.25; yaw = r(-0.15, 0.15); }
+      const o = { shape, x: r(-hw + 0.8, hw - 0.8), z: rowZ + r(-0.4, 0.4), w, h, d, yaw };
+      if (L.obs.some(p => Math.hypot(p.x - o.x, p.z - o.z) < (Math.max(p.w, p.d) + Math.max(o.w, o.d)) / 2 + 0.9)) continue;
+      L.obs.push(o); break;
+    }
+  }
+  for (const s of [-1, 1]) L.obs.push({ shape: 'plat', x: s * (hw - 1.3), z: D - 0.9, w: r(1.6, 2.4), h: 0.3, d: r(1, 1.4), yaw: 0 });
+  return L;
+}
+
+// Conversion pièce (espace local de session) → espace arène pour un côté donné
+function portalTransform(portal, side) {
+  // portal : {x, z, dx, dz} position au sol + direction vers l'intérieur de la pièce
+  const a = Math.atan2(portal.dx, portal.dz), b = SIDE_SIGN(side) > 0 ? 0 : Math.PI;
+  return { theta: b - a, px: portal.x, pz: portal.z };
+}
+const toArenaXZ = (T, x, z) => { const X = x - T.px, Z = z - T.pz, c = Math.cos(T.theta), s = Math.sin(T.theta); return [X * c + Z * s, -X * s + Z * c]; };
+function layoutToArena(local, side) {
+  const T = portalTransform(local.portal, side), sign = SIDE_SIGN(side);
+  const floor = Geo.clipZ(local.floor.map(([x, z]) => toArenaXZ(T, x, z)), sign);
+  const obs = local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return { ...o, x, z, yaw: o.yaw + T.theta }; }).filter(o => o.z * sign > 0.05);
+  return { floor, walls: Geo.walls(floor, local.ceiling || 2.5), obs, ceiling: local.ceiling || 2.5, stylized: false };
+}
+// Stockage : relatif au portail (le joueur replace le portail à chaque session, les meubles suivent)
+function toRelative(local) { const T = portalTransform(local.portal, 1); return { floor: local.floor.map(([x, z]) => toArenaXZ(T, x, z)), obs: local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return { ...o, x, z, yaw: o.yaw + T.theta }; }), ceiling: local.ceiling }; }
+function fromRelative(rel, portal) {
+  const T = portalTransform(portal, 1), c = Math.cos(-T.theta), s = Math.sin(-T.theta);
+  const back = (x, z) => [x * c + z * s + T.px, -x * s + z * c + T.pz];
+  return { floor: rel.floor.map(([x, z]) => back(x, z)), obs: rel.obs.map(o => { const [x, z] = back(o.x, o.z); return { ...o, x, z, yaw: o.yaw - T.theta }; }), ceiling: rel.ceiling || 2.5, portal };
+}
+
+// ============================================================ RENDU
+const World = {};
+{
+  const r = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
+  r.setPixelRatio(Math.min(2, devicePixelRatio)); r.setSize(innerWidth, innerHeight);
+  r.xr.enabled = true; r.outputColorSpace = THREE.SRGBColorSpace;
+  r.domElement.id = 'desk'; r.domElement.style.display = 'none'; document.body.appendChild(r.domElement);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.03, 100);
+  camera.position.set(0, 1.65, 0);
+  const pm = new THREE.PMREMGenerator(r); scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.add(new THREE.HemisphereLight(0x9fbfff, 0x201828, 0.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 4, 1); scene.add(sun);
+  const arena = new THREE.Group(); arena.matrixAutoUpdate = true; scene.add(arena);
+  Object.assign(World, { renderer: r, scene, camera, arena, head: V3(0, 1.65, 0), headQ: new THREE.Quaternion() });
+  addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); r.setSize(innerWidth, innerHeight); });
+}
+
+// Matériaux : le côté "distant" n'est dessiné que dans l'ouverture du portail (stencil = 1)
+function remote(m, on = true) {
+  m.stencilWrite = on; m.stencilRef = 1; m.stencilFunc = on ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
+  m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp; m.needsUpdate = true; return m;
+}
+const M = {
+  metal: (c = 0x6b7486) => new THREE.MeshStandardMaterial({ color: c, metalness: 0.9, roughness: 0.32 }),
+  dark: () => new THREE.MeshStandardMaterial({ color: 0x1a1d26, metalness: 0.7, roughness: 0.45 }),
+  glow: c => new THREE.MeshBasicMaterial({ color: c }),
+  add: (c, o = 1) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  occluder: () => new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true }),
+  holo: c => new THREE.ShaderMaterial({
+    uniforms: { c: { value: new THREE.Color(c) }, t: World.time },
+    vertexShader: `varying vec2 vUv; varying vec3 vW; varying vec3 vN; void main(){ vUv=uv; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*viewMatrix*w; }`,
+    fragmentShader: `uniform vec3 c; uniform float t; varying vec2 vUv; varying vec3 vW; varying vec3 vN;
+      void main(){ vec2 e=min(vUv,1.-vUv); float edge=1.-smoothstep(0.,0.03,min(e.x,e.y)); vec3 v=normalize(cameraPosition-vW);
+      float fr=pow(1.-abs(dot(v,vN)),2.); float scan=.85+.15*sin(vW.y*90.-t*6.);
+      gl_FragColor=vec4(c*(.25*scan+edge*1.6+fr*.6), clamp(.28*scan+edge+fr*.3,0.,1.)); }`,
+    transparent: true, depthWrite: true,
+  }),
+};
+World.time = { value: 0 };
+
+function mesh(geo, mat, parent, x = 0, y = 0, z = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); if (parent) parent.add(m); return m; }
+function prismGeo(sides, r, h, rot = 0) { const g = new THREE.CylinderGeometry(r, r, h, sides, 1); g.rotateY(rot); g.translate(0, h / 2, 0); return g; }
+function markRemote(obj, on = true) { obj.traverse(o => { if (o.material) { (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => remote(m, on)); o.renderOrder = on ? 2 : 0; } }); }
+
+// ---------- Portail
+function buildPortal(side, tint) {
+  const g = new THREE.Group(); if (side === 1) g.rotation.y = Math.PI; // la face avant regarde vers le joueur local
+  const c = new THREE.Group(); c.position.y = RY; g.add(c);
+  const ring = (rx, ry, tube, mat, z = 0) => { const m = mesh(new THREE.TorusGeometry(1, tube, 12, 96), mat, c, 0, 0, z); m.scale.set(rx, ry, 1); return m; };
+  ring(RX + 0.08, RY + 0.08, 0.075, M.metal(0x7d879c));
+  ring(RX + 0.2, RY + 0.2, 0.03, M.dark(), 0.02);
+  const energyMat = new THREE.ShaderMaterial({
+    uniforms: { t: World.time, open: { value: 0 }, ca: { value: new THREE.Color(0x3a7dff) }, cb: { value: new THREE.Color(0xd040ff) } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `uniform float t,open; uniform vec3 ca,cb; varying vec2 vUv;
+      float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);} float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+      void main(){ float a=vUv.x*80.-t*4.; float k=n(vec2(a,vUv.y*6.+t)); float arc=pow(max(0.,n(vec2(vUv.x*200.+t*12.,t*3.))*1.6-.6),3.)*3.;
+        gl_FragColor=vec4(mix(ca,cb,k)*(.6+k+arc)*(.5+.8*open),1.); }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  ring(RX - 0.02, RY - 0.02, 0.045, energyMat, -0.05);
+  // Plaques blindées et lumières
+  for (let i = 0; i < 10; i++) {
+    const a = (i + 0.5) / 10 * Math.PI * 2, x = Math.cos(a) * (RX + 0.24), y = Math.sin(a) * (RY + 0.24); if (y < -RY + 0.3) continue;
+    const p = mesh(new THREE.BoxGeometry(0.42, 0.16, 0.26), M.metal(0x5d6678), c, x, y, -0.02); p.rotation.z = Math.atan2(y / (RY * RY), x / (RX * RX)) + Math.PI / 2;
+    mesh(new THREE.BoxGeometry(0.28, 0.025, 0.02), M.glow(tint), p, 0, 0, -0.14);
+  }
+  mesh(new THREE.BoxGeometry(0.7, 0.22, 0.34), M.dark(), c, 0, RY + 0.32, 0);
+  mesh(new THREE.BoxGeometry(0.5, 0.06, 0.02), M.glow(COL.amb), c, 0, RY + 0.32, -0.18);
+  // Masque stencil : marque l'ouverture
+  const disc = new THREE.CircleGeometry(1, 72);
+  const mask = mesh(disc, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }), c);
+  mask.scale.set(RX, RY, 1); mask.renderOrder = -5;
+  // Membrane tourbillonnante + volet hexagonal
+  const memMat = new THREE.ShaderMaterial({
+    uniforms: { t: World.time, open: energyMat.uniforms.open },
+    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `uniform float t,open; varying vec2 vUv;
+      void main(){ vec2 c=vUv*2.-1.; float r=length(c), a=atan(c.y,c.x);
+        float sw=.5+.5*sin(a*3.+r*10.-t*2.); float rim=smoothstep(.55,1.,r);
+        vec2 p=c*6.; vec2 q=vec2(p.x*1.1547,p.y+p.x*.57735); vec2 f=fract(q); float hx=min(min(f.x,f.y),min(1.-f.x,1.-f.y));
+        float closed=step(r,(1.-open)*1.05);
+        vec3 col=mix(vec3(.25,.45,1.),vec3(.9,.3,1.),sw);
+        float al=(rim*.8+sw*.08)*open;
+        vec3 shut=vec3(.04,.05,.1)+vec3(.3,.5,1.)*smoothstep(.06,0.,hx)*.7;
+        if(closed>.5){ gl_FragColor=vec4(shut,1.); } else { gl_FragColor=vec4(col*al*1.5,al); } }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const mem = mesh(disc, memMat, c, 0, 0, -0.01); mem.scale.set(RX, RY, 1); mem.renderOrder = 10;
+  // Univers derrière le portail (visible seulement à travers)
+  const bd = mesh(new THREE.SphereGeometry(40, 32, 16), new THREE.ShaderMaterial({
+    uniforms: {}, side: THREE.BackSide, depthWrite: false,
+    vertexShader: `varying vec3 d; void main(){ d=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `varying vec3 d; void main(){ vec3 c=mix(vec3(.08,.02,.12),vec3(.02,.03,.09),d.y*.5+.5); vec2 s=vec2(atan(d.x,d.z),asin(d.y))*12.; vec2 g=abs(fract(s)-.5); c+=vec3(.2,.5,1.)*smoothstep(.46,.5,max(g.x,g.y))*.25*(1.-abs(d.y)); gl_FragColor=vec4(c,1.); }`,
+  }), g); remote(bd.material); bd.renderOrder = 5;
+  // Zone de danger au sol
+  const hz = mesh(new THREE.PlaneGeometry(PW + 0.4, 0.8), M.add(COL.danger, 0.22), g, 0, 0.005, -0.4); hz.rotation.x = -Math.PI / 2;
+  g.userData = { energyMat, closed: 1 };
+  return g;
+}
+
+// ---------- Pièces
+function obstacleGeo(o) {
+  if (o.shape === 'col') return prismGeo(16, o.w / 2, o.h);
+  if (o.shape === 'tri') return prismGeo(3, o.w / 2, o.h, Math.PI / 2);
+  if (o.shape === 'hex') return prismGeo(6, o.w / 2, o.h, Math.PI / 6);
+  const g = new THREE.BoxGeometry(o.w, o.h, o.d); g.translate(0, o.h / 2, 0); return g;
+}
+function buildRoom(L, side, isLocal, arAvailable) {
+  const g = new THREE.Group(), tint = side === 0 ? COL.a : COL.b, b = Geo.bounds(L.floor);
+  const vis = !isLocal || !arAvailable; // en VR (sans passthrough) on dessine aussi sa propre pièce
+  if (vis) {
+    const f = mesh(new THREE.PlaneGeometry(b.w, b.d), L.stylized ? M.dark() : M.holo(tint), g, b.cx, 0.003, b.cz); f.rotation.x = -Math.PI / 2;
+    if (L.stylized) { const grid = new THREE.GridHelper(Math.max(b.w, b.d), Math.round(Math.max(b.w, b.d)), 0x3a2a70, 0x241a48); grid.position.set(b.cx, 0.006, b.cz); g.add(grid); }
+    for (const [ax, az, bx, bz, h] of L.walls) {
+      const len = Math.hypot(bx - ax, bz - az);
+      const w = mesh(L.stylized ? new THREE.BoxGeometry(len, h, 0.1) : new THREE.PlaneGeometry(len, h), L.stylized ? M.metal(0x3b4152) : M.holo(tint), g, (ax + bx) / 2, h / 2, (az + bz) / 2);
+      w.rotation.y = Math.atan2(-(bz - az), bx - ax);
+      if (!L.stylized) w.material.side = THREE.DoubleSide, w.material.uniforms.c.value.multiplyScalar(0.35);
+    }
+  }
+  for (const o of L.obs) {
+    const geo = obstacleGeo(o); let m;
+    if (isLocal && arAvailable) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; }
+    else if (L.stylized) {
+      m = mesh(geo, o.shape === 'plat' ? M.dark() : M.metal(), g);
+      const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: tint })); m.add(e);
+    } else m = mesh(geo, M.holo(tint), g);
+    m.position.set(o.x, 0, o.z); m.rotation.y = o.yaw;
+  }
+  if (L.stylized) for (const [x, c] of [[b.x0 + b.w * 0.25, 0x33bbff], [b.x1 - b.w * 0.25, 0xff40cc]]) { const l = new THREE.PointLight(c, 6, 8); l.position.set(x, L.ceiling - 0.3, b.cz); g.add(l); }
+  if (!isLocal) markRemote(g);
+  return g;
+}
+
+// ---------- Armes et équipements (modèles procéduraux, canon vers -Z comme les manettes WebXR)
+function buildItem(id, tint = 0x3fe0ff) {
+  const g = new THREE.Group(), body = M.metal(), dark = M.dark(), glow = M.glow(tint), P = {};
+  const box = (w, h, d, x, y, z, m = body) => mesh(new THREE.BoxGeometry(w, h, d), m, g, x, y, -z);
+  const tube = (r, len, x, y, z, m = dark, s = 12) => { const t = mesh(new THREE.CylinderGeometry(r, r, len, s), m, g, x, y, -z); t.rotation.x = Math.PI / 2; return t; };
+  const pt = (n, x, y, z) => { const o = new THREE.Object3D(); o.position.set(x, y, -z); g.add(o); P[n] = o; };
+  if (id === 'pistol') { box(0.034, 0.038, 0.19, 0, 0.03, 0.06); box(0.03, 0.11, 0.045, 0, -0.045, -0.01, dark).rotation.x = 0.26; box(0.036, 0.006, 0.12, 0, 0.03, 0.07, glow); P.mag = box(0.024, 0.09, 0.035, 0, -0.05, -0.012, dark); pt('muzzle', 0, 0.03, 0.16); pt('well', 0, -0.1, -0.02); pt('rack', 0, 0.04, -0.03); }
+  else if (id === 'rifle') { box(0.045, 0.07, 0.34, 0, 0.02, 0.1); tube(0.028, 0.2, 0, 0.02, 0.37, dark, 6); tube(0.01, 0.12, 0, 0.02, 0.53); box(0.04, 0.08, 0.2, 0, -0.005, -0.15, dark); box(0.047, 0.008, 0.22, 0, 0.035, 0.1, glow); box(0.03, 0.03, 0.06, 0, 0.075, 0.05, dark); P.mag = box(0.028, 0.13, 0.05, 0, -0.07, 0.09, dark); pt('muzzle', 0, 0.02, 0.6); pt('well', 0, -0.06, 0.08); pt('rack', 0.03, 0.04, 0); }
+  else if (id === 'sniper') { box(0.045, 0.065, 0.36, 0, 0.02, 0.08); tube(0.013, 0.5, 0, 0.025, 0.51); tube(0.022, 0.24, 0, 0.085, 0.08); mesh(new THREE.CircleGeometry(0.02, 16), glow, g, 0, 0.085, -0.2); box(0.04, 0.09, 0.26, 0, -0.01, -0.2, dark); P.mag = box(0.03, 0.07, 0.06, 0, -0.035, 0.07, dark); pt('muzzle', 0, 0.025, 0.8); pt('well', 0, -0.05, 0.07); pt('rack', 0.04, 0.04, -0.02); }
+  else if (id === 'shotgun') { box(0.05, 0.075, 0.28, 0, 0.02, 0.06); tube(0.016, 0.4, 0, 0.035, 0.4); tube(0.014, 0.36, 0, 0, 0.38); box(0.045, 0.09, 0.22, 0, -0.005, -0.17, dark); P.pump = tube(0.026, 0.13, 0, 0, 0.3, body, 6); box(0.054, 0.006, 0.1, 0, 0.03, 0.3, glow); pt('muzzle', 0, 0.035, 0.6); pt('well', 0, -0.03, 0.08); pt('rack', 0, 0, 0.3); }
+  else if (id === 'frag' || id === 'smoke') { mesh(prismGeo(6, 0.035, 0.09), body, g, 0, -0.045, -0.04); mesh(prismGeo(12, 0.037, 0.015), M.glow(id === 'frag' ? 0xff8030 : 0x60c0ff), g, 0, 0, -0.04); }
+  else if (id === 'medkit') { box(0.12, 0.08, 0.05, 0, 0, 0.05); box(0.06, 0.016, 0.052, 0, 0, 0.05, M.glow(0x40ff90)); box(0.016, 0.06, 0.052, 0, 0, 0.05, M.glow(0x40ff90)); }
+  else if (id === 'barricade') { tube(0.03, 0.12, 0, 0, 0.06, body, 6); mesh(new THREE.CircleGeometry(0.02, 6), glow, g, 0, 0, -0.125); }
+  if (!P.muzzle) pt('muzzle', 0, 0.03, 0.3); if (!P.well) pt('well', 0, -0.08, 0); if (!P.rack) pt('rack', 0, 0.04, -0.03);
+  g.userData.P = P; return g;
+}
+
+// ---------- Avatar adverse
+function buildAvatar(side, isBot) {
+  const tint = isBot ? 0xffaa20 : side === 0 ? COL.a : COL.b, g = new THREE.Group();
+  const head = new THREE.Group(), torso = new THREE.Group(), lh = new THREE.Group(), rh = new THREE.Group();
+  g.add(head, torso, lh, rh);
+  mesh(new THREE.SphereGeometry(0.12, 16, 10), M.dark(), head);
+  const visor = mesh(new THREE.BoxGeometry(0.2, 0.06, 0.05), M.glow(tint), head, 0, 0, -0.1);
+  mesh(prismGeo(6, 0.2, 0.5), M.metal(), torso, 0, -0.55, 0);
+  mesh(new THREE.BoxGeometry(0.12, 0.12, 0.02), M.glow(tint), torso, 0, -0.2, -0.19);
+  mesh(prismGeo(6, 0.18, 0.15), M.dark(), torso, 0, -0.75, 0);
+  for (const h of [lh, rh]) mesh(new THREE.BoxGeometry(0.08, 0.05, 0.11), M.dark(), h, 0, -0.02, 0.03);
+  const shield = mesh(new THREE.CircleGeometry(0.38, 6), M.add(0x40a0ff, 0.35), lh, 0, 0.05, -0.12); shield.visible = false;
+  markRemote(g);
+  g.userData = { head, torso, lh, rh, shield, visor, item: null };
+  return g;
+}
+
+// ---------- Panneaux de texte (canvas → texture)
+class Panel {
+  constructor(w, h, px = 512) {
+    this.c = document.createElement('canvas'); this.c.width = px; this.c.height = Math.round(px * h / w);
+    this.x = this.c.getContext('2d'); this.tex = new THREE.CanvasTexture(this.c); this.tex.colorSpace = THREE.SRGBColorSpace;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: this.tex, transparent: true, depthWrite: false, depthTest: false }));
+    this.mesh.renderOrder = 50; this.w = w; this.h = h; this.key = '';
+  }
+  frame(edge = '#3fe0ff', fill = 'rgba(8,14,30,0.82)') {
+    const x = this.x, W = this.c.width, H = this.c.height, c = Math.min(W, H) * 0.12;
+    x.clearRect(0, 0, W, H); x.beginPath(); x.moveTo(c, 2); x.lineTo(W - c, 2); x.lineTo(W - 2, c); x.lineTo(W - 2, H - c); x.lineTo(W - c, H - 2); x.lineTo(c, H - 2); x.lineTo(2, H - c); x.lineTo(2, c); x.closePath();
+    x.fillStyle = fill; x.fill(); x.shadowColor = edge; x.shadowBlur = 14; x.strokeStyle = edge; x.lineWidth = 4; x.stroke(); x.shadowBlur = 0;
+  }
+  text(t, px, py, size, color = '#e6f6ff', align = 'center', weight = 700) { const x = this.x; x.font = `${weight} ${size}px "Chakra Petch", sans-serif`; x.fillStyle = color; x.textAlign = align; x.textBaseline = 'middle'; x.fillText(t, px * this.c.width, py * this.c.height); }
+  bar(px, py, w, h, v, color, segs = 10) { const x = this.x, W = this.c.width, H = this.c.height, sw = (w * W - (segs - 1) * 4) / segs; for (let i = 0; i < segs; i++) { x.fillStyle = (i + 0.5) / segs <= v ? color : 'rgba(255,255,255,0.08)'; x.fillRect(px * W + i * (sw + 4), py * H, sw, h * H); } }
+  commit() { this.tex.needsUpdate = true; }
+}
+
+// ============================================================ COLLISIONS (espace arène)
+const Phys = {
+  boxes: [], // {x,y,z,hx,hy,hz,c,s, kind:'room'|'bar', ref}
+  rebuild() {
+    this.boxes = [];
+    for (const L of G.layouts) if (L) {
+      for (const o of L.obs) this.add(o.x, o.h / 2, o.z, o.w / 2, o.h / 2, (o.shape === 'col' || o.shape === 'tri' || o.shape === 'hex' ? o.w : o.d) / 2 * (o.shape === 'tri' ? 0.8 : 1), o.yaw, 'room');
+      for (const [ax, az, bx, bz, h] of L.walls) { const len = Math.hypot(bx - ax, bz - az); this.add((ax + bx) / 2, h / 2, (az + bz) / 2, len / 2, h / 2, 0.06, Math.atan2(-(bz - az), bx - ax), 'room'); }
+      const b = Geo.bounds(L.floor); this.add(b.cx, L.ceiling + 0.1, b.cz, b.w / 2 + 0.3, 0.1, b.d / 2 + 0.3, 0, 'room');
+    }
+    for (const bar of G.barricades) this.add(bar.x, 0.575, bar.z, 0.65, 0.575, 0.08, bar.yaw, 'bar', bar);
+  },
+  add(x, y, z, hx, hy, hz, yaw, kind, ref) { this.boxes.push({ x, y, z, hx, hy, hz, c: Math.cos(yaw), s: Math.sin(yaw), kind, ref }); },
+  // local de la boîte : inverse de la rotation Y (three : x'=cx+sz, z'=-sx+cz)
+  toLocal(b, px, py, pz) { const X = px - b.x, Z = pz - b.z; return [X * b.c - Z * b.s, py - b.y, X * b.s + Z * b.c]; },
+  rayBox(b, o, d, max) {
+    const [ox, oy, oz] = this.toLocal(b, o.x, o.y, o.z);
+    const dx = d.x * b.c - d.z * b.s, dy = d.y, dz = d.x * b.s + d.z * b.c;
+    let t0 = 0, t1 = max; const sl = (p, v, h) => { if (Math.abs(v) < 1e-9) return Math.abs(p) <= h; let a = (-h - p) / v, c = (h - p) / v; if (a > c) [a, c] = [c, a]; t0 = Math.max(t0, a); t1 = Math.min(t1, c); return t0 <= t1; };
+    return sl(ox, dx, b.hx) && sl(oy, dy, b.hy) && sl(oz, dz, b.hz) ? t0 : -1;
+  },
+  raySphere(c, r, o, d, max) { const ox = o.x - c.x, oy = o.y - c.y, oz = o.z - c.z; const b = ox * d.x + oy * d.y + oz * d.z, q = ox * ox + oy * oy + oz * oz - r * r, h = b * b - q; if (h < 0) return -1; const t = -b - Math.sqrt(h); return t >= 0 && t <= max ? t : (q < 0 ? 0 : -1); },
+  // Rayon complet : monde, portail (plan z=0), barricades, boucliers, joueurs
+  cast(o, d, max, ignoreSide = -1) {
+    let best = { t: max, kind: 'none' };
+    for (const b of this.boxes) { const t = this.rayBox(b, o, d, best.t); if (t >= 0 && t < best.t) best = { t, kind: b.kind, ref: b.ref }; }
+    if (o.y + d.y * 0 > -1 && d.y < 0) { const t = -o.y / d.y; if (t < best.t) best = { t, kind: 'room' }; }
+    if (Math.abs(d.z) > 1e-6) { const t = -o.z / d.z; if (t > 0.001 && t < best.t) { const x = o.x + d.x * t, y = o.y + d.y * t; if (!G.portalOpen || !insideAperture(x, y)) best = { t, kind: G.portalOpen ? 'room' : 'portal' }; } }
+    for (let s = 0; s < 2; s++) {
+      const p = G.players[s]; if (!p || !p.alive || s === ignoreSide) continue;
+      if (p.shieldUp && p.shield > 0) { const t = this.raySphere(p.shieldPos, 0.32, o, d, best.t); if (t >= 0 && t < best.t) best = { t, kind: 'shield', side: s }; }
+      const th = this.raySphere(p.head, 0.13, o, d, best.t); if (th >= 0 && th < best.t) best = { t: th, kind: 'head', side: s };
+      const tb = this.raySphere(V3(p.head.x, p.head.y - 0.5, p.head.z), 0.24, o, d, best.t); if (tb >= 0 && tb < best.t) best = { t: tb, kind: 'body', side: s };
+    }
+    best.point = o.clone().addScaledVector(d, best.t);
+    return best;
+  },
+  sight(a, b) { const d = b.clone().sub(a); const len = d.length(); d.normalize(); const h = this.cast(a, d, len, -2); return h.kind === 'none' || h.kind === 'head' || h.kind === 'body'; },
+};
+
+// ============================================================ ENTRÉES
+const Input = {
+  hands: { left: null, right: null }, mainRight: true, desk: { keys: {}, yaw: 0, pitch: 0, mx: 0, my: 0, look: false, fire: false },
+  init() {
+    const r = World.renderer;
+    for (let i = 0; i < 2; i++) {
+      const ctrl = r.xr.getController(i); World.scene.add(ctrl);
+      ctrl.addEventListener('connected', e => { const h = e.data.handedness; if (h === 'left' || h === 'right') { this.hands[h] = { obj: ctrl, src: e.data, prev: [], btn: [], pos: V3(), q: new THREE.Quaternion(), vel: V3(), hist: [] }; } });
+      ctrl.addEventListener('disconnected', e => { for (const k of ['left', 'right']) if (this.hands[k] && this.hands[k].obj === ctrl) this.hands[k] = null; });
+    }
+    addEventListener('keydown', e => { this.desk.keys[e.code] = true; if (e.code === 'Escape' && G.desktop) quitToMenu(); });
+    addEventListener('keyup', e => { this.desk.keys[e.code] = false; });
+    const cv = World.renderer.domElement;
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    cv.addEventListener('mousedown', e => { if (e.button === 2) this.desk.look = true; if (e.button === 0) this.desk.fire = true; });
+    addEventListener('mouseup', e => { if (e.button === 2) this.desk.look = false; if (e.button === 0) this.desk.fire = false; });
+    addEventListener('mousemove', e => { if (this.desk.look) { this.desk.yaw -= e.movementX * 0.004; this.desk.pitch = clamp(this.desk.pitch - e.movementY * 0.004, -1.3, 1.3); } });
+  },
+  // boutons : 0 gâchette, 1 grip, 3 joystick clic, 4 A/X, 5 B/Y
+  update(dt) {
+    const k = this.desk.keys;
+    if (G.desktop) {
+      const cam = World.camera, d = this.desk, sp = 1.6 * dt;
+      const f = V3(-Math.sin(d.yaw), 0, -Math.cos(d.yaw)), rgt = V3(Math.cos(d.yaw), 0, -Math.sin(d.yaw));
+      if (k.KeyW || k.KeyZ) cam.position.addScaledVector(f, sp); if (k.KeyS) cam.position.addScaledVector(f, -sp);
+      if (k.KeyA || k.KeyQ) cam.position.addScaledVector(rgt, -sp); if (k.KeyD) cam.position.addScaledVector(rgt, sp);
+      cam.position.y = k.ControlLeft ? 1.05 : 1.65;
+      cam.rotation.set(d.pitch, d.yaw, 0, 'YXZ');
+      const mk = (off, btns) => { const p = cam.localToWorld(off.clone()); return { pos: p, q: cam.quaternion.clone(), btn: btns, prev: this._prev?.[btns.id] || [], vel: f.clone().multiplyScalar(6).add(V3(0, 2, 0)) }; };
+      const R = mk(V3(0.16, -0.18, -0.45), [d.fire, k.KeyE, 0, 0, k.Digit1, k.KeyR]); R.btn.id = 'r';
+      const L = mk(V3(-0.18, -0.25, -0.35), [k.KeyG, k.KeyT, 0, k.KeyF, 0, 0]); L.btn.id = 'l';
+      this._prev = { r: this.state?.main?.btn.slice() || [], l: this.state?.off?.btn.slice() || [] };
+      R.prev = this._prev.r; L.prev = this._prev.l;
+      this.state = { main: R, off: L };
+      return;
+    }
+    const st = {};
+    for (const side of ['left', 'right']) {
+      const h = this.hands[side]; if (!h) continue;
+      h.obj.updateMatrixWorld(); h.obj.getWorldPosition(h.pos); h.obj.getWorldQuaternion(h.q);
+      h.hist.push([now(), h.pos.clone()]); while (h.hist.length > 2 && now() - h.hist[0][0] > 0.12) h.hist.shift();
+      if (h.hist.length > 1) { const [t0, p0] = h.hist[0]; h.vel.copy(h.pos).sub(p0).divideScalar(Math.max(0.016, now() - t0)); }
+      h.prev = h.btn; const gp = h.src.gamepad; h.btn = gp ? gp.buttons.map(b => b.pressed) : [];
+      h.axes = gp ? gp.axes : [];
+      st[side] = h;
+    }
+    const mainR = this.mainRight;
+    this.state = { main: st[mainR ? 'right' : 'left'], off: st[mainR ? 'left' : 'right'] };
+  },
+  down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
+  pulse(which, a, ms) { const h = this.state?.[which]; const act = h?.src?.gamepad?.hapticActuators?.[0]; try { act?.pulse(a, ms); } catch { } },
+};
+
+// ============================================================ CONVERSIONS local ↔ arène
+const toArena = v => World.arena.worldToLocal(v.clone());
+const qToArena = q => World.arena.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q);
+
+// ============================================================ JOUEUR LOCAL (armes, rechargement manuel, gadgets)
+const Local = {
+  items: [], idx: 0, cur: null, model: null, ammo: {}, nextFire: 0, recoil: 0, held: null, rack: null, shieldUp: false,
+  mount: new THREE.Group(), offMount: new THREE.Group(), ghost: null, laser: null,
+  init() {
+    World.scene.add(this.mount, this.offMount);
+    const prim = prefs.get('prim', 'rifle');
+    this.items = [prim, 'pistol', 'frag', 'smoke', 'medkit', 'barricade'];
+    this.resetAmmo(); this.equip(0);
+    this.laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0x66ddff, transparent: true, opacity: 0.6 }));
+    this.mount.add(this.laser); this.laser.visible = false;
+    this.ghost = mesh(new THREE.BoxGeometry(1.3, 1.15, 0.12), M.add(0x3fa0ff, 0.25), World.arena); this.ghost.visible = false;
+  },
+  resetAmmo() { for (const [k, w] of Object.entries(WEAPONS)) this.ammo[k] = { mag: w.mag - 1, chambered: true, reserve: w.reserve, inserted: true }; this.dropHeld(); },
+  equip(i) {
+    this.idx = i; this.cur = this.items[i];
+    if (this.model) this.mount.remove(this.model);
+    this.model = buildItem(this.cur, G.side === 0 ? COL.a : COL.b); this.mount.add(this.model);
+    Audio.play('rack', null, 0.3); Input.pulse('main', 0.2, 30);
+  },
+  cycle() {
+    for (let k = 1; k <= this.items.length; k++) {
+      const i = (this.idx + k) % this.items.length, id = this.items[i];
+      if (id === 'barricade' && G.phase !== 'prep') continue;
+      this.equip(i); return;
+    }
+  },
+  dropHeld() { if (this.held) { this.offMount.remove(this.held); this.held = null; } },
+  get me() { return G.players[G.side]; },
+  ammoText() {
+    const p = this.me; if (!p) return '';
+    if (!WEAPONS[this.cur]) return { frag: `GRENADES ×${p.frag}`, smoke: `FUMIGÈNES ×${p.smoke}`, medkit: `SOINS ×${p.med}`, barricade: `BARRICADES ×${p.bar}` }[this.cur];
+    const a = this.ammo[this.cur]; const n = (a.inserted ? a.mag : 0) + (a.chambered ? 1 : 0);
+    return `${WEAPONS[this.cur].name}  ${n} / ${a.reserve}${!a.chambered ? (a.inserted && a.mag > 0 ? '  ARMER' : '  RECHARGER') : ''}`;
+  },
+  update(dt) {
+    const S = Input.state; if (!S || !S.main) return;
+    const main = S.main, off = S.off, me = this.me; if (!me) return;
+    this.mount.position.copy(main.pos); this.mount.quaternion.copy(main.q);
+    if (off) { this.offMount.position.copy(off.pos); this.offMount.quaternion.copy(off.q); }
+    this.recoil = Math.max(0, this.recoil - dt * 60);
+    this.model.rotation.x = this.recoil * Math.PI / 180; this.model.position.z = this.recoil * 0.002;
+    this.mount.visible = me.alive && !Setup.active;
+    if (!me.alive || Setup.active || HUDX.menuOpen) { this.shieldUp = false; return; }
+    if (Input.down(main, 4) || (main.axes && Math.abs(main.axes[2] || 0) > 0.7 && !this.stickLatch)) { this.cycle(); this.stickLatch = true; }
+    if (main.axes && Math.abs(main.axes[2] || 0) < 0.3) this.stickLatch = false;
+    const W = WEAPONS[this.cur];
+    if (W) this.gun(W, main, off); else this.gadget(main);
+    this.shieldUp = !!(off && Input.held(off, 0) && me.shield > 1 && !this.held);
+    if (off && Input.down(off, 0) && this.shieldUp) Audio.play('shield', null, 0.4);
+    if (off && Input.down(off, 3)) Net.act({ t: 'seal' });
+  },
+  muzzle() { const P = this.model.userData.P; const o = P.muzzle.getWorldPosition(V3()); const q = P.muzzle.getWorldQuaternion(new THREE.Quaternion()); return { o, d: V3(0, 0, -1).applyQuaternion(q) }; },
+  gun(W, main, off) {
+    const a = this.ammo[this.cur], P = this.model.userData.P;
+    const want = W.auto ? Input.held(main, 0) : Input.down(main, 0);
+    if (want && now() >= this.nextFire) { if (a.chambered) this.fire(W, a); else if (Input.down(main, 0)) Audio.play('empty', null, 0.6); }
+    if (G.desktop && Input.down(main, 5)) { this.autoReload(W, a); return; }
+    if (Input.down(main, 5) && !W.shells && a.inserted) { a.inserted = false; a.mag = 0; if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); }
+    if (!off) return;
+    const offPos = off.pos, hip = this.hip();
+    if (Input.down(off, 1) && !this.held && offPos.distanceTo(hip) < 0.3 && a.reserve > 0) {
+      this.held = W.shells ? mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.07, 10), M.glow(0xff6040), null) : mesh(new THREE.BoxGeometry(0.028, 0.12, 0.05), M.dark(), null);
+      this.held.position.set(0, -0.02, -0.05); this.offMount.add(this.held); Input.pulse('off', 0.3, 40);
+    }
+    if (this.held && Input.up(off, 1)) this.dropHeld();
+    const well = P.well.getWorldPosition(V3());
+    if (this.held && offPos.distanceTo(well) < 0.1) {
+      if (!W.shells && !a.inserted) { a.inserted = true; a.mag = W.mag; a.reserve--; if (P.mag) P.mag.visible = true; Audio.play('magin'); Input.pulse('main', 0.6, 60); Input.pulse('off', 0.6, 60); this.dropHeld(); }
+      else if (W.shells && a.mag < W.mag) { a.mag++; a.reserve--; Audio.play('shell'); Input.pulse('off', 0.4, 40); this.dropHeld(); }
+    }
+    if (!a.chambered && a.inserted && a.mag > 0) {
+      const rackPos = P.rack.getWorldPosition(V3()), fwd = V3(0, 0, -1).applyQuaternion(this.mount.quaternion);
+      if (Input.down(off, 1) && offPos.distanceTo(rackPos) < (W.pump ? 0.13 : 0.1)) this.rack = { start: offPos.clone(), back: false };
+      if (this.rack) {
+        const pulled = this.rack.start.clone().sub(offPos).dot(fwd);
+        if (W.pump && P.pump) P.pump.position.z = -0.3 + clamp(pulled, 0, 0.08);
+        if (!W.pump && pulled > 0.05) { this.rack = null; a.chambered = true; a.mag--; Audio.play('rack'); Input.pulse('main', 0.7, 60); }
+        else if (W.pump && !this.rack.back && pulled > 0.065) { this.rack.back = true; Audio.play('pump'); Input.pulse('off', 0.5, 50); }
+        else if (W.pump && this.rack?.back && pulled < 0.015) { this.rack = null; a.chambered = true; a.mag--; Audio.play('pump', null, 0.8); Input.pulse('main', 0.6, 50); }
+        if (this.rack && Input.up(off, 1)) this.rack = null;
+      }
+    }
+  },
+  autoReload(W, a) {
+    if (a.reserve <= 0) return;
+    if (!W.shells) { a.mag = W.mag; a.reserve--; a.inserted = true; } else { const n = Math.min(W.mag - a.mag, a.reserve); a.mag += n; a.reserve -= n; }
+    if (!a.chambered && a.mag > 0) { a.chambered = true; a.mag--; }
+    if (this.model.userData.P.mag) this.model.userData.P.mag.visible = true; Audio.play('magin');
+  },
+  hip() { const h = World.head.clone(), f = V3(0, 0, -1).applyQuaternion(World.headQ); f.y = 0; f.normalize(); const r = V3().crossVectors(f, V3(0, 1, 0)); return h.add(V3(0, -0.6, 0)).addScaledVector(r, Input.mainRight ? -0.2 : 0.2).addScaledVector(f, 0.05); },
+  fire(W, a) {
+    this.nextFire = now() + 1 / W.rate; a.chambered = false;
+    if (!W.pump && a.inserted && a.mag > 0) { a.mag--; a.chambered = true; }
+    const { o, d } = this.muzzle(), seed = (Math.random() * 1e9) | 0;
+    const ao = toArena(o), ad = d.clone().transformDirection(World.arena.matrixWorld.clone().invert()).normalize();
+    // effet local immédiat
+    const res = resolveShot(G.side, this.cur, ao, ad, seed, false);
+    FX.shot(W, ao, res.ends, res.kinds); Audio.play(W.sfx, null, 1);
+    Net.act({ t: 'fire', w: this.cur, o: ao.toArray(), d: ad.toArray(), seed });
+    this.recoil += W.recoil; Input.pulse('main', W.hap[0], W.hap[1]);
+    if (W.pellets > 1 || W.recoil > 8) Input.pulse('off', W.hap[0] * 0.5, W.hap[1]);
+  },
+  gadget(main) {
+    const me = this.me;
+    if (this.cur === 'frag' || this.cur === 'smoke') {
+      const n = this.cur === 'frag' ? me.frag : me.smoke; this.model.visible = n > 0;
+      if (n > 0 && Input.up(main, 0)) {
+        let v = main.vel.clone(); if (G.desktop || v.length() < 1.5) v = V3(0, 0, -7).applyQuaternion(main.q).add(V3(0, 2, 0)); else v.multiplyScalar(1.25);
+        const av = v.transformDirection(World.arena.matrixWorld.clone().invert()).multiplyScalar(Math.min(17, v.length()));
+        Net.act({ t: 'nade', type: this.cur, p: toArena(main.pos).toArray(), v: av.toArray() }); Input.pulse('main', 0.4, 50);
+      }
+    } else if (this.cur === 'medkit') {
+      if (Input.down(main, 0)) { if (G.desktop || main.pos.distanceTo(World.head) < 0.45) Net.act({ t: 'med' }); else Audio.play('empty'); }
+    } else if (this.cur === 'barricade') {
+      this.ghost.visible = false;
+      if (G.phase !== 'prep' || me.bar <= 0) { this.cycle(); return; }
+      const o = toArena(main.pos), d = V3(0, 0, -1).applyQuaternion(main.q).transformDirection(World.arena.matrixWorld.clone().invert());
+      if (d.y < -0.05) {
+        const t = -o.y / d.y, p = o.addScaledVector(d, t);
+        if (t < 6 && Zone.contains(p, 0.3)) {
+          const yaw = Math.atan2(-p.x, -p.z); this.ghost.visible = true; this.ghost.position.set(p.x, 0.575, p.z); this.ghost.rotation.y = yaw;
+          if (Input.down(main, 0)) Net.act({ t: 'bar', x: p.x, z: p.z, yaw });
+        }
+      }
+    }
+  },
+};
+
+// ============================================================ RÉSOLUTION DES TIRS (déterministe, autorité hôte)
+function spreadDir(d, deg, R) {
+  if (deg < 0.001) return d.clone();
+  const a = R() * Math.PI * 2, r = Math.sqrt(R()) * deg * Math.PI / 180;
+  const up = Math.abs(d.y) > 0.99 ? V3(1, 0, 0) : V3(0, 1, 0), x = V3().crossVectors(d, up).normalize(), y = V3().crossVectors(x, d).normalize();
+  return d.clone().addScaledVector(x, Math.cos(a) * Math.tan(r)).addScaledVector(y, Math.sin(a) * Math.tan(r)).normalize();
+}
+function resolveShot(side, wid, o, d, seed, apply) {
+  const W = WEAPONS[wid], R = rng(seed), ends = [], kinds = [], dmg = [0, 0], head = [false, false];
+  for (let i = 0; i < W.pellets; i++) {
+    const h = Phys.cast(o, spreadDir(d, W.spread, R), W.range, side);
+    ends.push(h.point.toArray()); kinds.push(h.kind);
+    if (h.kind === 'head' || h.kind === 'body') { dmg[h.side] += W.dmg * (h.kind === 'head' ? W.head : 1); head[h.side] ||= h.kind === 'head'; }
+    if (apply && h.kind === 'shield') G.players[h.side].shield = Math.max(0, G.players[h.side].shield - 6);
+    if (apply && h.kind === 'bar') Host.damageBar(h.ref, W.dmg);
+  }
+  if (apply) for (let s = 0; s < 2; s++) if (dmg[s] > 0) Host.damage(s, dmg[s], o, side, head[s]);
+  return { ends: ends.map(a => V3(...a)), kinds };
+}
+
+// ============================================================ EFFETS
+const FX = {
+  list: [], smokes: [],
+  add(obj, life, upd) { World.arena.add(obj); this.list.push({ obj, life, t: 0, upd }); },
+  sideAware(obj) { const remoteSide = (obj.position.z < 0 ? 0 : 1) !== G.side; markRemote(obj, remoteSide); },
+  shot(W, o, ends, kinds) {
+    for (let i = 0; i < ends.length; i++) {
+      const geo = new THREE.BufferGeometry().setFromPoints([o.clone(), ends[i].clone()]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: W.color, transparent: true, opacity: 1, blending: THREE.AdditiveBlending }));
+      this.add(line, 0.09, (f, k) => { f.obj.material.opacity = 1 - k; });
+      const k = kinds[i]; if (k !== 'none') this.burst(ends[i], k === 'head' || k === 'body' ? 0xff3030 : k === 'shield' || k === 'bar' ? 0x40b0ff : k === 'portal' ? 0xc050ff : 0xffc060, k === 'head' ? 14 : 8, 2.5, 0.3);
+    }
+    this.flash(o, W.color, 0.07);
+  },
+  flash(p, c, s) { const m = mesh(new THREE.SphereGeometry(1, 10, 8), M.add(c, 0.9), null); m.position.copy(p); m.scale.setScalar(s); this.sideAware(m); this.add(m, 0.12, (f, k) => { f.obj.scale.setScalar(s * (1 + k)); f.obj.material.opacity = 0.9 * (1 - k); }); },
+  burst(p, c, n, speed, life) {
+    const pos = new Float32Array(n * 3), vel = [];
+    for (let i = 0; i < n; i++) { pos.set([p.x, p.y, p.z], i * 3); vel.push(V3(Math.random() - .5, Math.random() - .2, Math.random() - .5).normalize().multiplyScalar(speed * (0.4 + Math.random() * 0.6))); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const pts = new THREE.Points(g, new THREE.PointsMaterial({ color: c, size: 0.025, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    markRemote(pts, (p.z < 0 ? 0 : 1) !== G.side);
+    this.add(pts, life, (f, k, dt) => { const a = g.attributes.position; for (let i = 0; i < n; i++) { vel[i].y -= 6 * dt; a.array[i * 3] += vel[i].x * dt; a.array[i * 3 + 1] += vel[i].y * dt; a.array[i * 3 + 2] += vel[i].z * dt; } a.needsUpdate = true; f.obj.material.opacity = 1 - k; });
+  },
+  boom(p, type) {
+    if (type === 'frag') {
+      Audio.play('boom', p, 1); this.flash(p, 0xffa040, 0.9); this.burst(p, 0xffb040, 60, 7, 0.6); this.burst(p, 0xff6020, 30, 2.5, 1.1);
+      const l = new THREE.PointLight(0xff9050, 8, 6); l.position.copy(p); this.add(l, 0.4, (f, k) => { f.obj.intensity = 8 * (1 - k); });
+      const d = p.distanceTo(toArena(World.head)); if (d < 8) { Input.pulse('main', clamp(1 - d / 8, 0, 1), 300); Input.pulse('off', clamp(1 - d / 8, 0, 1), 300); }
+    } else {
+      Audio.play('smoke', p, 0.9);
+      const g = new THREE.Group(); g.position.copy(p);
+      for (let i = 0; i < 26; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x9aa6b8, transparent: true, opacity: 0, depthWrite: false })); s.position.set((Math.random() - .5) * 2.4, Math.random() * 1.8, (Math.random() - .5) * 2.4); s.scale.setScalar(1 + Math.random() * 0.8); g.add(s); }
+      markRemote(g, (p.z < 0 ? 0 : 1) !== G.side);
+      this.add(g, 14, (f, k) => { const o = k < 0.1 ? k / 0.1 : k > 0.75 ? (1 - k) / 0.25 : 1; f.obj.children.forEach(s => { s.material.opacity = 0.55 * o; }); });
+      this.smokes.push({ p: p.clone().add(V3(0, 0.8, 0)), until: now() + 15 });
+    }
+  },
+  update(dt) {
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const f = this.list[i]; f.t += dt; const k = Math.min(1, f.t / f.life); f.upd?.(f, k, dt);
+      if (k >= 1) { World.arena.remove(f.obj); f.obj.geometry?.dispose?.(); this.list.splice(i, 1); }
+    }
+    this.smokes = this.smokes.filter(s => s.until > now());
+  },
+  smokeBlocks(a, b) { for (const s of this.smokes) { const ab = b.clone().sub(a), t = clamp(s.p.clone().sub(a).dot(ab) / Math.max(1e-4, ab.lengthSq()), 0, 1); if (a.clone().addScaledVector(ab, t).distanceTo(s.p) < 2.2) return true; } return false; },
+};
+
+// ============================================================ JOUEURS (données partagées)
+function newPlayer(side, isBot = false) {
+  return { side, isBot, head: V3(0, 1.65, SIDE_SIGN(side) * 2), hq: new THREE.Quaternion(), rh: V3(), rq: new THREE.Quaternion(), lh: V3(), lq: new THREE.Quaternion(), item: 'rifle',
+    shieldUp: false, shieldPos: V3(), hp: MAXHP, alive: true, shield: 100, frag: 2, smoke: 1, med: 1, bar: 2, avatar: null };
+}
+function poseOf(p) { return [...p.head.toArray(), ...p.hq.toArray(), ...p.rh.toArray(), ...p.rq.toArray(), ...p.lh.toArray(), ...p.lq.toArray(), p.item, p.shieldUp ? 1 : 0]; }
+function applyPose(p, a) { p.head.fromArray(a, 0); p.hq.fromArray(a, 3); p.rh.fromArray(a, 7); p.rq.fromArray(a, 10); p.lh.fromArray(a, 14); p.lq.fromArray(a, 17); p.item = a[21]; p.shieldUp = !!a[22]; updateShieldPos(p); }
+function updateShieldPos(p) { p.shieldPos.copy(p.lh).add(V3(0, 0.05, -0.12).applyQuaternion(p.lq)); }
+
+// ============================================================ HÔTE (autorité : manches, dégâts, grenades, IA)
+const Host = {
+  handle(side, m) {
+    const p = G.players[side]; if (!p) return;
+    if (m.t === 'pose') applyPose(p, m.p);
+    else if (m.t === 'room') { G.layouts[side] = m.L; emit({ t: 'room', side, L: m.L }); }
+    else if (m.t === 'fire') { if (G.phase === 'combat' && p.alive) { const o = V3(...m.o), d = V3(...m.d).normalize(); const r = resolveShot(side, m.w, o, d, m.seed, true); emit({ t: 'shot', s: side, w: m.w, o: m.o, e: r.ends.map(v => v.toArray()), k: r.kinds }); } }
+    else if (m.t === 'nade') { const k = m.type === 'frag' ? 'frag' : 'smoke'; if (p[k] > 0 && p.alive && (G.phase === 'combat' || G.phase === 'prep')) { p[k]--; G.grenades.push({ id: G.nextId++, type: k, p: V3(...m.p), v: V3(...m.v).clampLength(0, 17), t: 0, fuse: k === 'frag' ? 2.8 : 1.6, src: side }); } }
+    else if (m.t === 'bar') { if (G.phase === 'prep' && p.bar > 0 && Math.sign(m.z) === SIDE_SIGN(side) && Math.abs(m.z) > 0.4) { p.bar--; G.barricades.push({ id: G.nextId++, x: m.x, z: m.z, yaw: m.yaw, hp: 320, side }); Phys.rebuild(); emit({ t: 'bars', b: G.barricades.map(b => [b.id, b.x, b.z, b.yaw, b.hp]) }); } }
+    else if (m.t === 'med') { if (p.med > 0 && p.alive && p.hp < MAXHP) { p.med--; p.hp = Math.min(MAXHP, p.hp + 45); emit({ t: 'heal', s: side }); } }
+    else if (m.t === 'seal') { if (G.phase === 'combat' && G.portalOpen && !G.sealUsed[side]) { G.sealUsed[side] = true; this.closePortal(SEAL_TIME); } }
+    else if (m.t === 'zone') { if (m.portal && (G.phase === 'combat' || G.phase === 'prep')) { p.hp = 0; p.alive = false; this.endRound(1 - side, 'Portail traversé'); } else if (!m.portal && G.phase === 'combat') this.endRound(1 - side, 'Sortie de zone'); }
+    else if (m.t === 'prim') p.item = m.w;
+    else if (m.t === 'rematch' && side === 0 && G.phase === 'over') { G.scores = [0, 0]; G.round = 0; this.startPrep(); }
+  },
+  damage(s, amount, from, src, head) {
+    const p = G.players[s]; if (!p || !p.alive || G.phase !== 'combat') return;
+    p.hp = Math.max(0, p.hp - amount); emit({ t: 'hurt', s, from: from.toArray(), d: amount });
+    if (src !== s) emit({ t: 'hit', s: src, head });
+    if (p.hp <= 0) { p.alive = false; emit({ t: 'dead', s }); this.endRound(1 - s, 'Élimination'); }
+  },
+  damageBar(b, d) { if (!b) return; b.hp -= d; if (b.hp <= 0) { G.barricades = G.barricades.filter(x => x !== b); Phys.rebuild(); emit({ t: 'boomfx', p: [b.x, 0.6, b.z] }); } emit({ t: 'bars', b: G.barricades.map(b => [b.id, b.x, b.z, b.yaw, b.hp]) }); },
+  closePortal(sec) { G.portalOpen = false; G.reopenAt = now() + sec; },
+  startPrep() {
+    G.round++; G.surgeDone = false; G.sealUsed = [false, false]; G.portalOpen = false; G.grenades = []; G.barricades = []; Phys.rebuild();
+    for (const p of G.players) if (p) Object.assign(p, { hp: MAXHP, alive: true, shield: 100, frag: 2, smoke: 1, med: 1, bar: 2 });
+    G.phase = 'prep'; G.phaseEnd = now() + PREP; emit({ t: 'respawn' }); emit({ t: 'bars', b: [] });
+    if (G.bot) G.bot.reset();
+  },
+  endRound(winner, reason) {
+    if (G.phase !== 'combat' && G.phase !== 'prep') return;
+    if (winner === 0 || winner === 1) G.scores[winner]++;
+    G.lastWinner = winner; G.lastReason = reason; G.portalOpen = false; G.phase = 'end'; G.phaseEnd = now() + ROUNDEND;
+  },
+  tick(dt) {
+    const t = now();
+    if (G.phase === 'wait' && G.layouts[0] && G.layouts[1] && G.players[0] && G.players[1]) this.startPrep();
+    else if (G.phase === 'prep' && t >= G.phaseEnd) { G.phase = 'combat'; G.phaseEnd = t + COMBAT; G.portalOpen = true; }
+    else if (G.phase === 'combat') {
+      if (!G.portalOpen && t >= G.reopenAt) G.portalOpen = true;
+      const rem = G.phaseEnd - t;
+      if (!G.surgeDone && rem <= SURGE_AT) { G.surgeDone = true; this.closePortal(SURGE_TIME); }
+      if (rem <= 0) { const [a, b] = G.players; this.endRound(a.hp === b.hp ? 2 : a.hp > b.hp ? 0 : 1, 'Temps écoulé'); }
+    } else if (G.phase === 'end' && t >= G.phaseEnd) { if (G.scores[0] >= WIN_ROUNDS || G.scores[1] >= WIN_ROUNDS) G.phase = 'over'; else this.startPrep(); }
+    // Bouclier
+    for (const p of G.players) if (p) p.shield = clamp(p.shield + (p.shieldUp && p.shield > 0 ? -6 : 12) * dt, 0, 100);
+    // Grenades
+    for (let i = G.grenades.length - 1; i >= 0; i--) {
+      const g = G.grenades[i]; g.t += dt; this.stepNade(g, dt);
+      if (g.t >= g.fuse) {
+        G.grenades.splice(i, 1); emit({ t: 'boom', p: g.p.toArray(), type: g.type });
+        if (g.type === 'frag') {
+          for (const p of G.players) { if (!p || !p.alive) continue; const c = V3(p.head.x, p.head.y - 0.4, p.head.z), d = c.distanceTo(g.p); if (d < 4 && Phys.sight(g.p.clone().add(V3(0, 0.1, 0)), c)) this.damage(p.side, 95 * (1 - d / 4) + 8, g.p, g.src, false); }
+          for (const b of [...G.barricades]) if (Math.hypot(b.x - g.p.x, b.z - g.p.z) < 4) this.damageBar(b, 140);
+        }
+      }
+    }
+    if (G.bot) G.bot.update(dt);
+  },
+  stepNade(g, dt) {
+    const r = 0.045, prev = g.p.clone(), prevZ = prev.z; g.v.y -= 9.81 * dt; g.p.addScaledVector(g.v, dt);
+    if (g.p.y < r) { g.p.y = r; g.v.y = Math.abs(g.v.y) * 0.4; g.v.x *= 0.7; g.v.z *= 0.7; }
+    if (Math.sign(prevZ) !== Math.sign(g.p.z) && prevZ !== 0) { const t = prevZ / (prevZ - g.p.z); const x = lerp(prev.x, g.p.x, t), y = lerp(prev.y, g.p.y, t); if (!G.portalOpen || !insideAperture(x, y, 0.05)) { g.p.z = prevZ; g.v.z *= -0.4; } }
+    for (const b of Phys.boxes) {
+      const [lx, ly, lz] = Phys.toLocal(b, g.p.x, g.p.y, g.p.z), px = b.hx + r - Math.abs(lx), py = b.hy + r - Math.abs(ly), pz = b.hz + r - Math.abs(lz);
+      if (px > 0 && py > 0 && pz > 0) {
+        const vx = g.v.x * b.c - g.v.z * b.s, vz = g.v.x * b.s + g.v.z * b.c; let nvx = vx, nvz = vz, nlx = lx, nly = ly, nlz = lz;
+        if (px < py && px < pz) { nlx += Math.sign(lx) * px; nvx = -vx * 0.4; } else if (py < pz) { nly += Math.sign(ly) * py; g.v.y = -g.v.y * 0.4; } else { nlz += Math.sign(lz) * pz; nvz = -vz * 0.4; }
+        g.p.set(b.x + nlx * b.c + nlz * b.s, b.y + nly, b.z - nlx * b.s + nlz * b.c);
+        g.v.x = nvx * b.c + nvz * b.s; g.v.z = -nvx * b.s + nvz * b.c;
+      }
+    }
+  },
+  snapshot() {
+    return { t: 'st', ph: G.phase, rem: Math.max(0, G.phaseEnd - now()), rd: G.round, sc: G.scores, op: G.portalOpen, su: G.sealUsed, w: G.lastWinner, why: G.lastReason,
+      pl: G.players.map(p => p && [p.hp, p.alive ? 1 : 0, Math.round(p.shield), p.frag, p.smoke, p.med, p.bar, p.isBot ? 1 : 0, poseOf(p)]),
+      n: G.grenades.map(g => [g.id, +g.p.x.toFixed(3), +g.p.y.toFixed(3), +g.p.z.toFixed(3), g.type]) };
+  },
+};
+
+// Diffusion d'un événement : appliqué localement + envoyé à l'invité
+function emit(ev) { Client.onEvent(ev); Net.send(ev); }
+
+// ============================================================ CLIENT (affichage de l'état, événements)
+const Client = {
+  nades: new Map(), bars: new Map(), lastPhase: null,
+  onEvent(ev) {
+    switch (ev.t) {
+      case 'room': G.layouts[ev.side] = ev.L; Match.rebuildRooms(); break;
+      case 'shot': if (ev.s !== G.side) { const W = WEAPONS[ev.w]; Audio.play(W.sfx, V3(...ev.o), 1); FX.shot(W, V3(...ev.o), ev.e.map(a => V3(...a)), ev.k); } break;
+      case 'hurt': if (ev.s === G.side) { HUDX.damage(ev.d); Audio.play('hurt', null, 0.7); Input.pulse('main', 0.8, 120); Input.pulse('off', 0.8, 120); } else G.players[ev.s]?.avatar?.userData && (G.players[ev.s].flash = 1); break;
+      case 'hit': if (ev.s === G.side) { HUDX.hitMarker(ev.head); Audio.play('hit', null, ev.head ? 0.8 : 0.5); } break;
+      case 'dead': { const p = G.players[ev.s]; if (p) FX.burst(p.head.clone(), 0x40c0ff, 70, 3, 1); break; }
+      case 'boom': FX.boom(V3(...ev.p), ev.type); break;
+      case 'boomfx': FX.boom(V3(...ev.p), 'frag'); break;
+      case 'heal': Audio.play('heal', G.players[ev.s]?.head, 0.8); break;
+      case 'respawn': Local.resetAmmo(); break;
+      case 'bars': this.syncBars(ev.b); break;
+    }
+  },
+  applyState(st) { // invité uniquement
+    G.phase = st.ph; G.phaseEnd = now() + st.rem; G.round = st.rd; G.scores = st.sc; G.portalOpen = st.op; G.sealUsed = st.su; G.lastWinner = st.w; G.lastReason = st.why;
+    st.pl.forEach((a, s) => {
+      if (!a) return; if (!G.players[s]) G.players[s] = newPlayer(s, !!a[7]);
+      const p = G.players[s]; [p.hp, p.alive, p.shield, p.frag, p.smoke, p.med, p.bar] = [a[0], !!a[1], a[2], a[3], a[4], a[5], a[6]];
+      if (s !== G.side) { p.target = a[8]; } 
+    });
+    const seen = new Set();
+    for (const [id, x, y, z, type] of st.n) { seen.add(id); let g = this.nades.get(id); if (!g) { g = { obj: buildItem(type), p: V3(x, y, z) }; World.arena.add(g.obj); this.nades.set(id, g); } g.p.set(x, y, z); }
+    for (const [id, g] of this.nades) if (!seen.has(id)) { World.arena.remove(g.obj); this.nades.delete(id); }
+  },
+  syncBars(list) {
+    G.barricades = list.map(([id, x, z, yaw, hp]) => ({ id, x, z, yaw, hp, ref: null }));
+    const ids = new Set(list.map(b => b[0]));
+    for (const [id, o] of this.bars) if (!ids.has(id)) { World.arena.remove(o); this.bars.delete(id); }
+    for (const b of G.barricades) {
+      let o = this.bars.get(b.id);
+      if (!o) { o = new THREE.Group(); mesh(new THREE.BoxGeometry(0.1, 1.2, 0.16), M.metal(), o, -0.65, 0.6, 0); mesh(new THREE.BoxGeometry(0.1, 1.2, 0.16), M.metal(), o, 0.65, 0.6, 0); mesh(new THREE.BoxGeometry(1.4, 0.12, 0.3), M.dark(), o, 0, 0.06, 0); o.userData.field = mesh(new THREE.PlaneGeometry(1.2, 1), M.add(0x40a0ff, 0.4), o, 0, 0.62, 0); o.position.set(b.x, 0, b.z); o.rotation.y = b.yaw; markRemote(o, (b.z < 0 ? 0 : 1) !== G.side); World.arena.add(o); this.bars.set(b.id, o); Audio.play('place', V3(b.x, 0.5, b.z)); }
+      o.userData.field.material.color.setHSL(lerp(0, 0.55, b.hp / 320), 1, 0.55);
+    }
+    if (G.isHost) { const keep = G.barricades; G.barricades = keep.map(b => Object.assign(b, { side: Math.sign(b.z) < 0 ? 0 : 1 })); }
+    Phys.rebuild();
+  },
+  update(dt) {
+    // Grenades (affichage)
+    if (G.isHost) {
+      const seen = new Set();
+      for (const g of G.grenades) { seen.add(g.id); let n = this.nades.get(g.id); if (!n) { n = { obj: buildItem(g.type), p: g.p }; World.arena.add(n.obj); this.nades.set(g.id, n); } n.p = g.p; }
+      for (const [id, n] of this.nades) if (!seen.has(id)) { World.arena.remove(n.obj); this.nades.delete(id); }
+    }
+    for (const n of this.nades.values()) { n.obj.position.lerp(n.p, G.isHost ? 1 : 0.4); n.obj.rotation.x += dt * 8; markRemote(n.obj, (n.obj.position.z < 0 ? 0 : 1) !== G.side); }
+    // Avatars adverses (interpolés)
+    for (const p of G.players) {
+      if (!p || p.side === G.side) continue;
+      if (p.target) { const tmp = newPlayer(p.side); applyPose(tmp, p.target); const k = 1 - Math.exp(-dt * 18); p.head.lerp(tmp.head, k); p.hq.slerp(tmp.hq, k); p.rh.lerp(tmp.rh, k); p.rq.slerp(tmp.rq, k); p.lh.lerp(tmp.lh, k); p.lq.slerp(tmp.lq, k); p.item = tmp.item; p.shieldUp = tmp.shieldUp; updateShieldPos(p); }
+      if (!p.avatar) { p.avatar = buildAvatar(p.side, p.isBot); World.arena.add(p.avatar); }
+      const u = p.avatar.userData; p.avatar.visible = p.alive;
+      u.head.position.copy(p.head); u.head.quaternion.copy(p.hq);
+      const f = V3(0, 0, -1).applyQuaternion(p.hq); f.y = 0; if (f.lengthSq() > 1e-4) { u.torso.position.copy(p.head); u.torso.rotation.y = Math.atan2(-f.x, -f.z); }
+      u.rh.position.copy(p.rh); u.rh.quaternion.copy(p.rq); u.lh.position.copy(p.lh); u.lh.quaternion.copy(p.lq);
+      u.shield.visible = p.shieldUp && p.shield > 0;
+      if (u.item !== p.item) { if (u.gun) u.rh.remove(u.gun); u.gun = buildItem(p.item, p.isBot ? 0xffaa20 : COL.b); markRemote(u.gun); u.rh.add(u.gun); u.item = p.item; }
+      p.flash = Math.max(0, (p.flash || 0) - dt * 4); u.visor.material.color.setHex(p.flash > 0.1 ? 0xffffff : (p.isBot ? 0xffaa20 : p.side === 0 ? COL.a : COL.b));
+    }
+    if (this.lastPhase !== G.phase) { HUDX.onPhase(G.phase); this.lastPhase = G.phase; }
+    if (Match.portal) { const u = Match.portal.userData; u.closed = lerp(u.closed, G.portalOpen ? 0 : 1, 1 - Math.exp(-dt * 3)); u.energyMat.uniforms.open.value = 1 - u.closed; if (G.portalOpen !== this.lastOpen) { Audio.play(G.portalOpen ? 'open' : 'close', null, 0.8); this.lastOpen = G.portalOpen; } }
+  },
+};
+
+// ============================================================ RÉSEAU (PeerJS, pair-à-pair, gratuit)
+const Net = {
+  peer: null, conn: null, code: null, lastPose: 0, lastState: 0,
+  send(m) { if (this.conn && this.conn.open) try { this.conn.send(m); } catch { } },
+  act(m) { if (G.isHost) Host.handle(G.side, m); else this.send(m); },
+  makeCode() { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 6; i++) c += A[Math.floor(Math.random() * A.length)]; return c; },
+  id: c => 'portalbreach-v1-' + c,
+  hostAs(code) {
+    return new Promise((res, rej) => {
+      if (typeof Peer === 'undefined') return rej(new Error('PeerJS indisponible'));
+      const peer = new Peer(this.id(code)); this.peer = peer; this.code = code;
+      peer.on('open', () => res(code)); peer.on('error', e => rej(e));
+      peer.on('connection', c => { if (this.conn && this.conn.open) { c.on('open', () => c.close()); return; } this.bind(c); });
+    });
+  },
+  join(code) {
+    return new Promise((res, rej) => {
+      if (typeof Peer === 'undefined') return rej(new Error('PeerJS indisponible'));
+      const peer = new Peer(); this.peer = peer; let done = false;
+      const fail = e => { if (!done) { done = true; rej(e); } };
+      peer.on('error', fail); setTimeout(() => fail(new Error('Délai dépassé')), 9000);
+      peer.on('open', () => { const c = peer.connect(this.id(code), { reliable: true }); c.on('open', () => { if (done) return; done = true; this.bind(c); res(); }); c.on('error', fail); });
+    });
+  },
+  async publicMatch() {
+    for (let n = 1; n <= 4; n++) { try { await this.join('PUB' + n); return 'guest'; } catch { try { this.peer?.destroy(); } catch { } } }
+    for (let n = 1; n <= 4; n++) { try { await this.hostAs('PUB' + n); return 'host'; } catch { try { this.peer?.destroy(); } catch { } } }
+    throw new Error('Aucun salon public disponible');
+  },
+  bind(c) {
+    this.conn = c;
+    c.on('data', m => {
+      if (G.isHost) { if (m.t === 'hello') { G.players[1] = newPlayer(1); G.players[1].item = m.prim; HUDX.msg('ADVERSAIRE CONNECTÉ', 'Synchronisation des pièces…', 3); for (let s = 0; s < 2; s++) if (G.layouts[s]) this.send({ t: 'room', side: s, L: G.layouts[s] }); this.send({ t: 'bars', b: [] }); } else Host.handle(1, m); }
+      else { if (m.t === 'st') Client.applyState(m); else Client.onEvent(m); }
+    });
+    c.on('close', () => { HUDX.msg('CONNEXION PERDUE', "L'adversaire a quitté la partie", 5); if (G.isHost) { G.players[1] = null; G.layouts[1] = null; G.phase = 'wait'; Match.rebuildRooms(); } });
+    if (!G.isHost) c.send({ t: 'hello', prim: prefs.get('prim', 'rifle') });
+  },
+  tick() {
+    const t = now(), me = G.players[G.side]; if (!me) return;
+    if (!G.isHost && t - this.lastPose > 0.05) { this.lastPose = t; this.send({ t: 'pose', p: poseOf(me) }); }
+    if (G.isHost && this.conn && t - this.lastState > 0.066) { this.lastState = t; this.send(Host.snapshot()); }
+  },
+  close() { try { this.conn?.close(); } catch { } try { this.peer?.destroy(); } catch { } this.conn = this.peer = null; },
+};
+
+// ============================================================ IA (côté 1, exécutée par l'hôte)
+const PROFILES = [
+  { name: 'Recrue', react: 0.95, err: 7.5, speed: 1.0, peek: 1.6, cover: 2.6, nade: 0.05, shield: false },
+  { name: 'Soldat', react: 0.6, err: 4.2, speed: 1.3, peek: 2.0, cover: 2.0, nade: 0.12, shield: false },
+  { name: 'Vétéran', react: 0.38, err: 2.4, speed: 1.6, peek: 2.3, cover: 1.5, nade: 0.2, shield: true },
+  { name: 'Élite', react: 0.22, err: 1.3, speed: 1.9, peek: 2.6, cover: 1.1, nade: 0.3, shield: true },
+];
+class Bot {
+  constructor(L, diff) {
+    this.L = L; this.pr = PROFILES[diff]; this.p = G.players[1];
+    const b = Geo.bounds(L.floor), cell = 0.25; this.g = { b, cell, w: Math.ceil(b.w / cell), h: Math.ceil(b.d / cell) };
+    this.walk = []; for (let x = 0; x < this.g.w; x++) for (let y = 0; y < this.g.h; y++) { const [px, pz] = this.cellPos(x, y); let ok = Geo.sdist([px, pz], L.floor) > 0.35 && pz > 0.9; if (ok) for (const o of L.obs) { const X = px - o.x, Z = pz - o.z, c = Math.cos(o.yaw), s = Math.sin(o.yaw); const lx = X * c - Z * s, lz = X * s + Z * c; if (Math.abs(lx) < o.w / 2 + 0.35 && Math.abs(lz) < (o.d || o.w) / 2 + 0.35) { ok = false; break; } } this.walk[x * this.g.h + y] = ok; }
+    this.reset();
+  }
+  cellPos(x, y) { return [this.g.b.x0 + (x + 0.5) * this.g.cell, this.g.b.z0 + (y + 0.5) * this.g.cell]; }
+  cellOf(px, pz) { return [clamp(Math.floor((px - this.g.b.x0) / this.g.cell), 0, this.g.w - 1), clamp(Math.floor((pz - this.g.b.z0) / this.g.cell), 0, this.g.h - 1)]; }
+  ok(px, pz) { if (px < this.g.b.x0 || px > this.g.b.x1 || pz < this.g.b.z0 || pz > this.g.b.z1) return false; const [x, y] = this.cellOf(px, pz); return this.walk[x * this.g.h + y]; }
+  nearest(px, pz) { const [cx, cy] = this.cellOf(px, pz); for (let r = 0; r < 40; r++) for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) if (x >= 0 && y >= 0 && x < this.g.w && y < this.g.h && this.walk[x * this.g.h + y]) return this.cellPos(x, y); return [px, pz]; }
+  path(from, to) {
+    const [sx, sy] = this.cellOf(...this.nearest(...from)), [tx, ty] = this.cellOf(...this.nearest(...to)), H = this.g.h, key = (x, y) => x * H + y;
+    const open = [[sx, sy]], gs = new Map([[key(sx, sy), 0]]), came = new Map(), closed = new Set(); let guard = 0;
+    while (open.length && guard++ < 3000) {
+      let bi = 0, bf = Infinity; open.forEach(([x, y], i) => { const f = gs.get(key(x, y)) + Math.abs(x - tx) + Math.abs(y - ty); if (f < bf) { bf = f; bi = i; } });
+      const [cx, cy] = open.splice(bi, 1)[0], ck = key(cx, cy);
+      if (cx === tx && cy === ty) { const out = [to]; let k = ck; while (came.has(k)) { out.unshift(this.cellPos(Math.floor(k / H), k % H)); k = came.get(k); } return out; }
+      closed.add(ck);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const nx = cx + dx, ny = cy + dy, nk = key(nx, ny); if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= this.g.w || ny >= H || !this.walk[nk] || closed.has(nk)) continue;
+        if (dx && dy && (!this.walk[key(cx + dx, cy)] || !this.walk[key(cx, cy + dy)])) continue;
+        const ng = gs.get(ck) + (dx && dy ? 1.414 : 1); if (gs.has(nk) && gs.get(nk) <= ng) continue;
+        gs.set(nk, ng); came.set(nk, ck); if (!open.some(([x, y]) => x === nx && y === ny)) open.push([nx, ny]);
+      }
+    }
+    return [to];
+  }
+  reset() {
+    const opts = ['rifle', 'rifle', 'shotgun', 'sniper', 'pistol']; this.w = opts[Math.floor(Math.random() * opts.length)]; this.mag = WEAPONS[this.w].mag;
+    const b = this.g.b; this.pos = this.nearest(b.cx, b.z1 - 0.9); this.h = 1.65; this.th = 1.65; this.state = 'idle'; this.timer = 1; this.route = []; this.see = 0; this.unseen = 0; this.next = 0; this.reload = 0; this.barDone = false; this.look = V3(0, 0, -1); this.shield = false;
+    this.p.item = this.w;
+  }
+  head() { return V3(this.pos[0], this.h, this.pos[1]); }
+  canSee(a, b) { return !FX.smokeBlocks(a, b) && Phys.sight(a, b); }
+  cover(enemy, hide) {
+    let best = null, bs = -Infinity;
+    for (const o of this.L.obs) {
+      if (o.h < 0.85) continue;
+      const ax = o.x - enemy.x, az = o.z - enemy.z, al = Math.hypot(ax, az) || 1, ux = ax / al, uz = az / al, r = Math.max(o.w, o.d || o.w) / 2 + 0.45;
+      for (const k of [-1, 0, 1]) {
+        const cx = o.x + ux * r - uz * k * 0.35, cz = o.z + uz * r + ux * k * 0.35; if (!this.ok(cx, cz)) continue;
+        if (this.canSee(V3(cx, 1.0, cz), enemy)) continue;
+        let px = cx - uz * (k >= 0 ? 0.6 : -0.6), pz = cz + ux * (k >= 0 ? 0.6 : -0.6); if (!this.ok(px, pz)) { px = cx; pz = cz; }
+        const peek = this.canSee(V3(px, 1.65, pz), enemy);
+        let sc = (peek ? 3 : 0) - Math.hypot(cx - this.pos[0], cz - this.pos[1]) * 0.4 + Math.random() * 1.5 + (hide && !peek ? 2 : 0);
+        if (Math.hypot(cx - this.pos[0], cz - this.pos[1]) < 0.3) sc -= 1.5;
+        if (sc > bs) { bs = sc; best = { c: [cx, cz], p: [px, pz] }; }
+      }
+    }
+    if (best) { this.cov = best; this.route = this.path(this.pos, best.c); }
+  }
+  follow(dt) {
+    if (!this.route.length) return true; const [tx, tz] = this.route[0], sp = this.pr.speed * (this.h < 1.3 ? 0.6 : 1) * dt;
+    const dx = tx - this.pos[0], dz = tz - this.pos[1], d = Math.hypot(dx, dz);
+    if (d <= sp) { this.pos = [tx, tz]; this.route.shift(); } else this.pos = [this.pos[0] + dx / d * sp, this.pos[1] + dz / d * sp];
+    return !this.route.length;
+  }
+  ballistic(from, to) {
+    for (let T = 0.6; T <= 1.6; T += 0.1) {
+      const v = to.clone().sub(from).sub(V3(0, -9.81 * 0.5 * T * T, 0)).divideScalar(T); if (v.length() > 17 || Math.abs(v.z) < 0.1) continue;
+      const tc = -from.z / v.z; if (tc < 0 || tc > T) continue; const y = from.y + v.y * tc - 4.905 * tc * tc, x = from.x + v.x * tc;
+      if (insideAperture(x, y, 0.25)) return v;
+    }
+    return null;
+  }
+  update(dt) {
+    const p = this.p, E = G.players[0]; if (!p || !E) return;
+    if (G.phase === 'prep') {
+      if (!this.barDone && this.pr.react < 0.7 && p.bar > 0) { this.barDone = true; const b = this.g.b; const [x, z] = this.nearest(b.x0 + 1 + Math.random() * (b.w - 2), 1.4); Host.handle(1, { t: 'bar', x, z, yaw: Math.atan2(-x, -z) }); }
+    } else if (G.phase === 'combat' && p.alive) {
+      const eh = E.head.clone(), sees = E.alive && G.portalOpen && this.canSee(this.head(), eh);
+      if (sees) { this.see += dt; this.unseen = 0; } else { this.see = 0; this.unseen += dt; }
+      if (!G.portalOpen && this.state !== 'regroup') { this.state = 'regroup'; this.cover(eh, true); }
+      this.timer -= dt;
+      if (this.state === 'idle' || (this.state === 'regroup' && G.portalOpen)) { this.cover(eh, false); this.state = 'move'; }
+      else if (this.state === 'regroup') { this.follow(dt); this.th = 1.0; if (p.hp < 55 && p.med > 0) Host.handle(1, { t: 'med' }); if (this.mag < WEAPONS[this.w].mag) { this.mag = WEAPONS[this.w].mag; this.reload = now() + 1.5; } }
+      else if (this.state === 'move') { this.th = 1.45; this.shield = this.pr.shield && sees; if (this.follow(dt)) { this.state = 'cover'; this.timer = this.pr.cover * (0.7 + Math.random() * 0.6); } if (sees && this.see > this.pr.react) this.shoot(E, 1.8); }
+      else if (this.state === 'cover') {
+        this.th = 1.0; this.shield = false;
+        if (this.timer <= 0 && this.cov) { this.state = 'peek'; this.timer = this.pr.peek; this.route = this.path(this.pos, this.cov.p); }
+        if (this.unseen > 5 && p.frag > 0 && Math.random() < this.pr.nade * dt * 3) { const from = this.head().add(V3(0, 0.2, 0)), v = this.ballistic(from, eh.clone().add(V3(0, -1.3, 0))); if (v) Host.handle(1, { t: 'nade', type: 'frag', p: from.toArray(), v: v.toArray() }); }
+        if (p.hp < 45 && p.smoke > 0 && Math.random() < 0.4 * dt) { const from = this.head(), v = this.ballistic(from, V3(this.pos[0] * 0.5, 0, 1.0)); if (v) Host.handle(1, { t: 'nade', type: 'smoke', p: from.toArray(), v: v.toArray() }); }
+        if (p.hp < 50 && p.med > 0 && Math.random() < 0.5 * dt) Host.handle(1, { t: 'med' });
+      }
+      else if (this.state === 'peek') {
+        this.th = 1.65; this.follow(dt); if (sees && this.see > this.pr.react) this.shoot(E, 1);
+        if (this.timer <= 0) { if (Math.random() < 0.35) { this.cover(eh, false); this.state = 'move'; } else { this.state = 'cover'; this.timer = this.pr.cover; this.route = this.path(this.pos, this.cov.c); } }
+      }
+      if (sees) this.look.copy(eh).sub(this.head()).normalize();
+    }
+    this.h = lerp(this.h, this.th, 1 - Math.exp(-dt * 6));
+    const hd = this.head(), q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(V3(), this.look, V3(0, 1, 0)));
+    p.head.copy(hd); p.hq.copy(q); p.rh.copy(hd).add(V3(0.18, -0.25, -0.4).applyQuaternion(q)); p.rq.copy(q);
+    p.lh.copy(hd).add((this.shield ? V3(-0.1, -0.15, -0.45) : V3(-0.15, -0.3, -0.3)).applyQuaternion(q)); p.lq.copy(q); p.shieldUp = this.shield; p.item = this.w; updateShieldPos(p);
+  }
+  shoot(E, mul) {
+    if (now() < this.next || now() < this.reload) return; const W = WEAPONS[this.w];
+    if (this.mag <= 0) { this.mag = W.mag; this.reload = now() + 2.2; return; }
+    const q = this.p.hq, muzzle = this.head().add(V3(0.18, -0.22, -0.5).applyQuaternion(q));
+    const aim = E.head.clone().add(V3(0, Math.random() < 0.7 ? -0.45 : 0, 0)), d = aim.sub(muzzle).normalize(), err = this.pr.err * mul * (E.shieldUp ? 1.2 : 1) * Math.PI / 180;
+    d.applyEuler(new THREE.Euler((Math.random() - .5) * 2 * err, (Math.random() - .5) * 2 * err, 0));
+    const r = resolveShot(1, this.w, muzzle, d.normalize(), (Math.random() * 1e9) | 0, true);
+    emit({ t: 'shot', s: 1, w: this.w, o: muzzle.toArray(), e: r.ends.map(v => v.toArray()), k: r.kinds });
+    this.mag--; this.next = now() + (1 / W.rate) * (W.auto ? (Math.random() < 0.25 ? 4 : 1.2) : 1.2 + Math.random() * 0.8);
+  }
+}
+
+// ============================================================ ZONE DE JEU (sécurité)
+const Zone = {
+  poly: [], side: 0, outT: 0, beepT: 0, warn: 0, armedCombat: false, armedPortal: false, ring: null,
+  setup(L, side) {
+    this.poly = L.floor; this.side = side; if (this.ring) World.arena.remove(this.ring);
+    this.ring = new THREE.Group();
+    for (let i = 0; i < this.poly.length; i++) { const [ax, az] = this.poly[i], [bx, bz] = this.poly[(i + 1) % this.poly.length]; const len = Math.hypot(bx - ax, bz - az); if (len < 0.05) continue;
+      const m = mesh(new THREE.PlaneGeometry(len, 2.4, Math.ceil(len * 5), 12), new THREE.MeshBasicMaterial({ color: 0xff3050, wireframe: true, transparent: true, opacity: 0, depthWrite: false }), this.ring, (ax + bx) / 2, 1.2, (az + bz) / 2); m.rotation.y = Math.atan2(-(bz - az), bx - ax); }
+    World.arena.add(this.ring);
+  },
+  contains(p, m = 0.1) { return this.poly.length > 2 && Geo.sdist([p.x, p.z], this.poly) > m && p.z * SIDE_SIGN(this.side) > m; },
+  update(dt) {
+    if (this.poly.length < 3) return; const h = toArena(World.head);
+    const d = Geo.sdist([h.x, h.z], this.poly), dp = h.z * SIDE_SIGN(this.side);
+    this.warn = Math.max(clamp(1 - d / 0.45, 0, 1), clamp(1 - dp / 0.6, 0, 1));
+    this.ring.children.forEach(m => m.material.opacity = this.warn * 0.6);
+    if (this.warn > 0.01 && (this.beepT -= dt) <= 0) { this.beepT = lerp(0.8, 0.15, this.warn); Input.pulse('main', 0.2 + 0.5 * this.warn, 50); Input.pulse('off', 0.2 + 0.5 * this.warn, 50); if (this.warn > 0.5) Audio.play('warn', null, 0.4 * this.warn); }
+    const inGame = G.phase === 'combat' || G.phase === 'prep';
+    if (inGame && dp < -0.03 && insideAperture(h.x, h.y) && G.players[G.side]?.alive) { Net.act({ t: 'zone', portal: true }); HUDX.msg('PORTAIL TRAVERSÉ', 'Le portail ne se franchit jamais physiquement', 3, '#ff4455'); }
+    if (G.phase === 'combat' && (d < -0.15 || dp < -0.03)) { this.outT += dt; if (this.outT > 0.75) { this.outT = -99; Net.act({ t: 'zone', portal: false }); HUDX.msg('SORTIE DE ZONE', 'Manche perdue', 3, '#ff4455'); } } else if (this.outT > 0) this.outT = 0;
+    if (G.phase !== 'combat') this.outT = 0;
+  },
+};
+
+// ============================================================ HUD & MENUS EN XR
+const HUDX = {
+  banner: null, wrist: null, center: null, menu: null, flash: null, marker: null, centerUntil: 0, dmg: 0, hm: 0, menuOpen: false, buttons: [], lazy: V3(), lazyQ: new THREE.Quaternion(),
+  init() {
+    this.banner = new Panel(0.62, 0.12, 620); this.wrist = new Panel(0.16, 0.1, 400); this.center = new Panel(0.8, 0.22, 800); this.menu = new Panel(0.9, 0.6, 900);
+    for (const p of [this.banner, this.center, this.menu]) World.scene.add(p.mesh);
+    Local.offMount.add(this.wrist.mesh); this.wrist.mesh.position.set(0, 0.04, 0.06); this.wrist.mesh.rotation.x = -1.0;
+    this.center.mesh.visible = false; this.menu.mesh.visible = false;
+    this.flash = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ color: 0xff2020, transparent: true, opacity: 0, depthTest: false, depthWrite: false })); this.flash.renderOrder = 60; World.scene.add(this.flash);
+    this.marker = new THREE.Mesh(new THREE.RingGeometry(0.008, 0.014, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })); this.marker.renderOrder = 61; World.scene.add(this.marker);
+  },
+  place(obj, x, y, z, follow = 1) { obj.position.copy(World.head).add(V3(x, y, z).applyQuaternion(follow === 1 ? World.headQ : this.lazyQ)); obj.quaternion.copy(follow === 1 ? World.headQ : this.lazyQ); },
+  msg(t, s = '', sec = 3, color = '#e6f6ff') { const P = this.center; P.frame(color); P.text(t, 0.5, 0.4, 70, color); P.text(s, 0.5, 0.75, 30, '#8ea6c0', 'center', 500); P.commit(); P.mesh.visible = true; this.centerUntil = now() + sec; },
+  damage(d) { this.dmg = clamp(this.dmg + d / 40, 0, 1); },
+  hitMarker(head) { this.hm = head ? 0.35 : 0.2; },
+  onPhase(ph) {
+    const me = G.players[G.side];
+    if (ph === 'prep') { this.msg('MANCHE ' + G.round, 'Préparation : portail fermé · posez vos barricades', 4, '#3fe0ff'); Audio.play('round'); }
+    else if (ph === 'combat') this.msg('COMBAT !', 'Le portail s\'ouvre', 2.5, '#ff4455');
+    else if (ph === 'end') { const w = G.lastWinner, won = w === G.side, draw = w === 2; this.msg(draw ? 'ÉGALITÉ' : won ? 'MANCHE GAGNÉE' : 'MANCHE PERDUE', G.lastReason, 5, draw ? '#ffc23d' : won ? '#3fe0ff' : '#ff4455'); Audio.play(won ? 'win' : 'lose'); }
+    else if (ph === 'over') { const mine = G.scores[G.side], th = G.scores[1 - G.side]; this.openMenu(mine > th ? 'VICTOIRE' : 'DÉFAITE', `Score final ${mine} – ${th}`, [...(G.isHost ? [{ label: 'REVANCHE', cb: () => { Net.act({ t: 'rematch' }); this.closeMenu(); } }] : []), { label: 'QUITTER', cb: quitToMenu }]); }
+  },
+  openMenu(title, sub, buttons) {
+    this.menuOpen = true; this.buttons = buttons; this.menuTitle = title; this.menuSub = sub; this.hover = -1; this.drawMenu();
+    this.lazyQ.copy(World.headQ); const e = new THREE.Euler().setFromQuaternion(this.lazyQ, 'YXZ'); this.lazyQ.setFromEuler(new THREE.Euler(0, e.y, 0));
+    this.place(this.menu.mesh, 0, -0.05, -1.1, 2); this.menu.mesh.visible = true;
+  },
+  closeMenu() { this.menuOpen = false; this.menu.mesh.visible = false; },
+  drawMenu() {
+    const P = this.menu; P.frame('#3fe0ff'); P.text(this.menuTitle, 0.5, 0.12, 64); P.text(this.menuSub || '', 0.5, 0.24, 28, '#8ea6c0', 'center', 500);
+    const n = this.buttons.length, cols = n > 4 ? 2 : 1;
+    this.buttons.forEach((b, i) => {
+      const c = i % cols, r = Math.floor(i / cols), w = cols === 2 ? 0.42 : 0.6, x = cols === 2 ? 0.06 + c * 0.46 : 0.2, y = 0.32 + r * 0.13;
+      b.rect = [x, y, w, 0.1]; const X = P.x, W = P.c.width, H = P.c.height;
+      X.fillStyle = i === this.hover ? 'rgba(63,224,255,0.35)' : 'rgba(63,224,255,0.1)'; X.fillRect(x * W, y * H, w * W, 0.1 * H);
+      X.strokeStyle = b.color || '#3fe0ff'; X.lineWidth = 3; X.strokeRect(x * W, y * H, w * W, 0.1 * H);
+      P.text(b.label, x + w / 2, y + 0.05, 30, '#e6f6ff');
+    });
+    P.commit();
+  },
+  pointMenu() { // rayon de la main de tir sur le panneau
+    const h = Input.state?.main; if (!h || !this.menuOpen) return;
+    const o = h.pos, d = V3(0, 0, -1).applyQuaternion(h.q), m = this.menu.mesh, n = V3(0, 0, 1).applyQuaternion(m.quaternion);
+    const den = d.dot(n); let hover = -1;
+    if (Math.abs(den) > 1e-4) { const t = m.position.clone().sub(o).dot(n) / den; if (t > 0) { const p = m.worldToLocal(o.clone().addScaledVector(d, t)); const u = p.x / this.menu.w + 0.5, v = 0.5 - p.y / this.menu.h; this.buttons.forEach((b, i) => { const [x, y, w, hh] = b.rect; if (u >= x && u <= x + w && v >= y && v <= y + hh) hover = i; }); } }
+    if (hover !== this.hover) { this.hover = hover; this.drawMenu(); if (hover >= 0) { Audio.play('hover', null, 0.3); Input.pulse('main', 0.1, 10); } }
+    if (G.desktop && hover < 0) hover = this.hover;
+    if (hover >= 0 && Input.down(h, 0)) { Audio.play('click'); const b = this.buttons[hover]; b.cb(); }
+  },
+  update(dt) {
+    const me = G.players[G.side];
+    // bandeau supérieur (suit le regard avec retard)
+    const e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ'), target = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, e.y, 0));
+    if (this.lazyQ.angleTo(target) > 0.6 || !this.inited) { this.lazyQ.copy(target); this.inited = true; } else this.lazyQ.slerp(target, 1 - Math.exp(-dt * 1.5));
+    this.place(this.banner.mesh, 0, 0.38, -1.4, 2); this.place(this.center.mesh, 0, 0.05, -1.3, 2);
+    this.place(this.flash, 0, 0, -0.2); this.place(this.marker, 0, 0, -0.6);
+    if (this.center.mesh.visible && now() > this.centerUntil) this.center.mesh.visible = false;
+    this.dmg = Math.max(0, this.dmg - dt * 1.5); this.flash.material.opacity = this.dmg * 0.45;
+    this.hm -= dt; this.marker.visible = this.hm > 0;
+    if (this.menuOpen) this.pointMenu();
+    // contenu (redessiné 5×/s)
+    if ((this.t = (this.t || 0) - dt) > 0) return; this.t = 0.2;
+    const B = this.banner, rem = Math.ceil(Math.max(0, G.phaseEnd - now())), mm = String(Math.floor(rem / 60)).padStart(2, '0'), ss = String(rem % 60).padStart(2, '0');
+    const open = G.portalOpen && G.phase === 'combat';
+    B.frame(open ? '#ff4455' : '#3fe0ff');
+    B.text(String(G.scores[G.side]), 0.1, 0.5, 64, G.side === 0 ? '#3fe0ff' : '#ff3d9a'); B.text(String(G.scores[1 - G.side]), 0.9, 0.5, 64, G.side === 0 ? '#ff3d9a' : '#3fe0ff');
+    B.text('MANCHE ' + Math.max(1, G.round), 0.5, 0.22, 24, '#8ea6c0', 'center', 500); B.text(`${mm}:${ss}`, 0.5, 0.52, 52);
+    const label = { setup: 'CONFIGURATION DE LA PIÈCE', wait: G.mode === 'solo' ? 'GÉNÉRATION DE L\'ARÈNE' : 'EN ATTENTE DE L\'ADVERSAIRE' + (Net.code && !Net.code.startsWith('PUB') ? ' · CODE ' + Net.code : ''), prep: 'PRÉPARATION · PORTAIL FERMÉ', combat: open ? 'COMBAT · PORTAIL OUVERT' : 'PORTAIL FERMÉ · RÉORGANISEZ-VOUS', end: 'FIN DE MANCHE', over: 'FIN DE PARTIE' }[G.phase] || '';
+    B.text(label, 0.5, 0.83, 22, '#ffc23d', 'center', 600); B.commit();
+    if (me) {
+      const P = this.wrist; P.frame(Zone.warn > 0.3 ? '#ff4455' : '#3fe0ff');
+      P.text('VIE', 0.06, 0.16, 20, '#8ea6c0', 'left', 600); P.bar(0.2, 0.09, 0.74, 0.13, me.hp / MAXHP, '#50ffa0');
+      P.text('BOUCL.', 0.06, 0.36, 18, '#8ea6c0', 'left', 600); P.bar(0.2, 0.31, 0.74, 0.08, me.shield / 100, '#50b0ff');
+      P.text(Local.ammoText() || '', 0.5, 0.55, 24); P.text(`G ${me.frag}  F ${me.smoke}  S ${me.med}  B ${me.bar}`, 0.5, 0.72, 20, '#8ea6c0', 'center', 500);
+      P.text(Zone.warn > 0.3 ? 'LIMITE DE ZONE — RECULEZ' : (G.phase === 'combat' && !G.sealUsed[G.side] ? 'Joystick : fermer le portail' : ''), 0.5, 0.88, 17, Zone.warn > 0.3 ? '#ff6070' : '#ffc23d', 'center', 600);
+      P.commit();
+    }
+  },
+};
+
+// ============================================================ CONFIGURATION DE LA PIÈCE (en XR)
+const Setup = {
+  active: false, local: null, tool: 'portal', clicks: [], group: new THREE.Group(), laser: null, ghost: null, sensed: null, imported: false, info: '',
+  start() {
+    this.active = true; World.scene.add(this.group);
+    this.laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -6)]), new THREE.LineBasicMaterial({ color: 0x66ddff })); World.scene.add(this.laser);
+    this.ghost = mesh(new THREE.TorusGeometry(1, 0.03, 8, 64), M.add(0xc050ff, 0.8), World.scene); this.ghost.scale.set(RX, RY, 1); this.ghost.visible = false;
+    this.local = { floor: [], obs: [], ceiling: 2.5, portal: null };
+    this.info = prefs.get('room', null) ? 'Visez le sol où se trouvait le portail : vos meubles enregistrés seront replacés.' : 'Visez le sol (idéalement contre un mur dégagé) et appuyez sur la gâchette pour placer le portail.';
+    this.menu();
+  },
+  menu() {
+    const b = (label, cb, color) => ({ label, cb, color });
+    HUDX.openMenu('ZONE DE JEU', this.info, [
+      b('PLACER LE PORTAIL', () => { this.tool = 'portal'; this.say('Visez le sol + gâchette.'); }, '#c050ff'),
+      b('IMPORTER (CAPTEURS)', () => this.importSensors()),
+      b('AJOUTER UN MEUBLE', () => { this.tool = 'furn'; this.clicks = []; this.say('Visez le sol : 1er coin du meuble + gâchette.'); }, '#ffc23d'),
+      b('TRACER LA ZONE', () => { this.tool = 'zone'; this.clicks = []; this.say('Cliquez les coins au sol, puis A/X pour fermer.'); }),
+      b('SUPPRIMER LE DERNIER', () => { this.local.obs.pop(); this.preview(); }),
+      b('VALIDER', () => this.validate(), '#50ffa0'),
+    ]);
+  },
+  say(t) { this.info = t; HUDX.menuSub = t; HUDX.drawMenu(); },
+  floorHit() { const h = Input.state?.main; if (!h) return null; const d = V3(0, 0, -1).applyQuaternion(h.q); if (d.y > -0.05) return null; const t = -h.pos.y / d.y; return t < 8 ? h.pos.clone().addScaledVector(d, t) : null; },
+  update(frame) {
+    const h = Input.state?.main; if (!h) return;
+    this.laser.position.copy(h.pos); this.laser.quaternion.copy(h.q);
+    if (frame && (frame.detectedPlanes || frame.detectedMeshes)) this.sensed = frame;
+    if (this.tool === 'furn' && this.clicks.length === 3) { this.heightClick(); return; }
+    const p = this.floorHit(), overMenu = HUDX.hover >= 0;
+    this.ghost.visible = this.tool === 'portal' && !!p;
+    if (p && this.tool === 'portal') { const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize(); this.ghost.position.set(p.x, RY, p.z); this.ghost.rotation.y = Math.atan2(dir.x, dir.z); }
+    if (!p || overMenu || !Input.down(h, 0)) { if (this.tool === 'zone' && Input.down(h, 4) && this.clicks.length >= 3) { this.local.floor = this.clicks.map(c => [c.x, c.z]); this.clicks = []; this.tool = 'none'; this.say('Zone tracée.'); this.preview(); } return; }
+    Audio.play('place', null, 0.5); Input.pulse('main', 0.4, 40);
+    if (this.tool === 'portal') {
+      const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize();
+      const portal = { x: p.x, z: p.z, dx: dir.x, dz: dir.z }, saved = prefs.get('room', null);
+      if (saved && !this.imported) { const r = fromRelative(saved, portal); this.local.floor = r.floor; this.local.obs = r.obs; this.local.ceiling = r.ceiling; }
+      this.local.portal = portal; this.tool = 'none';
+      if (this.local.floor.length < 3) this.local.floor = fromRelative({ floor: [[-1.75, 0.2], [-1.75, 4.2], [1.75, 4.2], [1.75, 0.2]], obs: [] }, portal).floor;
+      this.say(this.imported || saved ? 'Portail placé. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : ajoutez vos meubles ou tracez la zone.');
+    } else if (this.tool === 'furn') {
+      this.clicks.push(p);
+      if (this.clicks.length === 1) this.say('2e coin (même côté) + gâchette.');
+      else if (this.clicks.length === 2) this.say('Profondeur : visez le côté opposé + gâchette.');
+      else if (this.clicks.length === 3) this.say('Placez la main au sommet du meuble + gâchette (sans viser le sol : levez la main).');
+    } else if (this.tool === 'zone') this.clicks.push(p);
+    this.preview();
+  },
+  heightClick() { // 4e clic du meuble : hauteur de la main (gâchette sans viser le sol)
+    const h = Input.state?.main; if (!h || HUDX.hover >= 0 || !Input.down(h, 0)) return;
+    const [a, b, c] = this.clicks, ex = b.x - a.x, ez = b.z - a.z, w = Math.hypot(ex, ez); if (w < 0.1) { this.clicks = []; return; }
+    const ux = ex / w, uz = ez / w, nx = -uz, nz = ux, depth = (c.x - a.x) * nx + (c.z - a.z) * nz;
+    const cx = a.x + ux * w / 2 + nx * depth / 2, cz = a.z + uz * w / 2 + nz * depth / 2;
+    this.local.obs.push({ shape: 'box', x: cx, z: cz, w, d: Math.abs(depth), h: clamp(h.pos.y, 0.15, 2.4), yaw: Math.atan2(-uz, ux) });
+    this.clicks = []; this.say('Meuble ajouté (' + this.local.obs.length + ').'); Audio.play('click'); this.preview();
+  },
+  importSensors() {
+    const f = this.sensed, ref = World.renderer.xr.getReferenceSpace();
+    if (!f || !ref) { this.say('Aucune donnée de pièce exposée par ce navigateur : placez vos meubles à la main.'); return; }
+    let floorArea = 0, n = 0; const L = this.local; const obs = [];
+    const mat = space => { const pose = f.getPose(space, ref); return pose ? new THREE.Matrix4().fromArray(pose.transform.matrix) : null; };
+    if (f.detectedPlanes) for (const pl of f.detectedPlanes) {
+      const m = mat(pl.planeSpace); if (!m) continue; const pts = pl.polygon.map(q => V3(q.x, q.y, q.z).applyMatrix4(m)), lab = pl.semanticLabel || '';
+      if (pl.orientation === 'horizontal') {
+        const y = pts.reduce((s, v) => s + v.y, 0) / pts.length; const bb = Geo.bounds(pts.map(v => [v.x, v.z]));
+        if ((lab === 'floor' || (lab === '' && y < 0.15)) && bb.w * bb.d > floorArea) { floorArea = bb.w * bb.d; L.floor = pts.map(v => [v.x, v.z]); }
+        else if (lab === 'ceiling') L.ceiling = clamp(y, 1.9, 4);
+        else if (y > 0.15 && y < 2.2 && !f.detectedMeshes) { const ax = V3(1, 0, 0).applyMatrix4(new THREE.Matrix4().extractRotation(m)); obs.push({ shape: 'box', x: bb.cx, z: bb.cz, w: Math.max(0.1, bb.w), d: Math.max(0.1, bb.d), h: y, yaw: 0, _ax: ax }); n++; }
+      }
+    }
+    if (f.detectedMeshes) for (const me of f.detectedMeshes) {
+      const lab = me.semanticLabel || ''; if (/global|floor|wall|ceiling|door|window/i.test(lab)) continue;
+      const m = mat(me.meshSpace); if (!m) continue; const ax = V3(1, 0, 0).transformDirection(m); const yaw = Math.atan2(-ax.z, ax.x), c = Math.cos(yaw), s = Math.sin(yaw);
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y1 = -Infinity; const v = me.vertices;
+      for (let i = 0; i < v.length; i += 3) { const p = V3(v[i], v[i + 1], v[i + 2]).applyMatrix4(m); const lx = p.x * c - p.z * s, lz = p.x * s + p.z * c; x0 = Math.min(x0, lx); x1 = Math.max(x1, lx); z0 = Math.min(z0, lz); z1 = Math.max(z1, lz); y1 = Math.max(y1, p.y); }
+      if (y1 < 0.12 || x1 - x0 > 4 || z1 - z0 > 4) continue;
+      const lcx = (x0 + x1) / 2, lcz = (z0 + z1) / 2; obs.push({ shape: 'box', x: lcx * c + lcz * s, z: -lcx * s + lcz * c, w: x1 - x0, d: z1 - z0, h: y1, yaw }); n++;
+    }
+    if (L.floor.length < 3 && obs.length === 0) { this.say('Aucune donnée : faites la configuration de l\'espace du casque, ou placez les meubles à la main.'); return; }
+    L.obs = obs.map(({ _ax, ...o }) => o); this.imported = true;
+    this.say(`Importé : sol ${L.floor.length >= 3 ? 'OK' : 'absent'}, ${n} meubles. Placez maintenant le portail.`); this.tool = 'portal'; this.preview();
+  },
+  preview() {
+    while (this.group.children.length) this.group.remove(this.group.children[0]);
+    const holo = M.add(0x3fa0ff, 0.25);
+    for (const o of this.local.obs) { const m = mesh(obstacleGeo(o), holo, this.group, o.x, 0, o.z); m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); }
+    const pts = this.local.floor.map(([x, z]) => V3(x, 0.01, z)); if (pts.length > 2) this.group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x50ffa0 })));
+    for (const c of this.clicks) mesh(new THREE.SphereGeometry(0.03), M.glow(0xffc23d), this.group, c.x, c.y + 0.02, c.z);
+    if (this.local.portal) { const p = this.local.portal, r = mesh(new THREE.TorusGeometry(1, 0.04, 8, 64), M.add(0xc050ff, 0.9), this.group, p.x, RY, p.z); r.scale.set(RX, RY, 1); r.rotation.y = Math.atan2(p.dx, p.dz); }
+  },
+  validate() {
+    if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; }
+    prefs.set('room', toRelative(this.local));
+    this.active = false; World.scene.remove(this.group, this.laser, this.ghost); HUDX.closeMenu();
+    HUDX.msg('CONNEXION…', G.mode === 'solo' ? '' : 'Mise en relation avec l\'adversaire', 4, '#ffc23d');
+    G.netReady.then(() => Match.begin(this.local)).catch(() => { });
+  },
+};
+
+// ============================================================ PARTIE
+const Match = {
+  portal: null, rooms: [null, null], started: false,
+  begin(local) {
+    this.started = true; G.phase = 'wait';
+    const T = portalTransform(local.portal, G.side);
+    World.arena.rotation.y = -T.theta; World.arena.position.set(T.px, 0, T.pz); World.arena.updateMatrixWorld(true);
+    const mine = layoutToArena(local, G.side); Zone.setup(mine, G.side);
+    this.portal = buildPortal(G.side, G.side === 0 ? COL.a : COL.b); World.arena.add(this.portal);
+    G.players[G.side] = G.players[G.side] || newPlayer(G.side);
+    G.players[G.side].item = Local.cur;
+    if (G.isHost) {
+      Host.handle(0, { t: 'room', L: mine });
+      if (G.mode === 'solo') {
+        G.players[1] = newPlayer(1, true); const L = genArena((Math.random() * 1e9) | 0); G.layouts[1] = L; emit({ t: 'room', side: 1, L });
+        G.bot = new Bot(L, difficulty);
+        HUDX.msg('ENTRAÎNEMENT', 'IA : ' + PROFILES[difficulty].name, 3, '#ffc23d');
+      } else HUDX.msg(G.mode === 'public' ? 'SALON PUBLIC OUVERT' : 'PARTIE CRÉÉE', G.mode === 'public' ? 'En attente d\'un adversaire…' : 'Code à donner à votre ami : ' + Net.code, 8, '#ffc23d');
+    } else Net.act({ t: 'room', L: mine });
+  },
+  rebuildRooms() {
+    for (let s = 0; s < 2; s++) {
+      if (this.rooms[s]?.L === G.layouts[s]) continue;
+      if (this.rooms[s]) World.arena.remove(this.rooms[s].g);
+      this.rooms[s] = G.layouts[s] ? { L: G.layouts[s], g: buildRoom(G.layouts[s], s, s === G.side, G.ar) } : null;
+      if (this.rooms[s]) World.arena.add(this.rooms[s].g);
+    }
+    Phys.rebuild();
+  },
+};
+
+function updateMyPose() {
+  const me = G.players[G.side], S = Input.state; if (!me || !S) return;
+  me.head.copy(toArena(World.head)); me.hq.copy(qToArena(World.headQ));
+  if (S.main) { me.rh.copy(toArena(S.main.pos)); me.rq.copy(qToArena(S.main.q)); }
+  if (S.off) { me.lh.copy(toArena(S.off.pos)); me.lq.copy(qToArena(S.off.q)); }
+  me.item = Local.cur; me.shieldUp = Local.shieldUp; updateShieldPos(me);
+}
+
+// ============================================================ BOUCLE
+let last = now();
+const xrCaps = { ar: false, vr: false };
+function loop(t, frame) {
+  const dt = Math.min(0.05, now() - last); last = now(); World.time.value += dt;
+  const r = World.renderer;
+  if (r.xr.isPresenting && frame) {
+    const pose = frame.getViewerPose(r.xr.getReferenceSpace());
+    if (pose) { const p = pose.transform.position, o = pose.transform.orientation; World.head.set(p.x, p.y, p.z); World.headQ.set(o.x, o.y, o.z, o.w); }
+  } else { World.head.copy(World.camera.position); World.headQ.copy(World.camera.quaternion); }
+  Input.update(dt);
+  if (Setup.active) Setup.update(frame);
+  else if (Match.started) {
+    updateMyPose(); Local.update(dt); Zone.update(dt);
+    if (G.isHost) Host.tick(dt);
+    Net.tick(); Client.update(dt);
+  }
+  FX.update(dt); HUDX.update(dt);
+  r.render(World.scene, World.camera);
+}
+
+// ============================================================ DÉMARRAGE
+function demoLocal() {
+  return { portal: { x: 0, z: -2, dx: 0, dz: 1 }, ceiling: 2.5, floor: [[-2.2, -2.05], [-2.2, 2.5], [2.2, 2.5], [2.2, -2.05]],
+    obs: [{ shape: 'box', x: 0.7, z: -0.6, w: 1.9, d: 0.9, h: 0.8, yaw: 0 }, { shape: 'box', x: -1.2, z: 0.4, w: 1.0, d: 0.6, h: 0.45, yaw: 0.26 }] };
+}
+async function connect(mode) {
+  if (mode === 'create') await Net.hostAs(Net.makeCode());
+  else if (mode === 'join') await Net.join(document.getElementById('code').value.trim().toUpperCase());
+  else if (mode === 'public') { HUDX.msg('RECHERCHE D\'ADVERSAIRE', 'Salons publics…', 6, '#ffc23d'); const role = await Net.publicMatch(); G.isHost = role === 'host'; G.side = G.isHost ? 0 : 1; }
+}
+async function start(mode) {
+  Audio.init(); Audio.resume();
+  G.mode = mode; Input.mainRight = prefs.get('hand', 'right') !== 'left';
+  G.isHost = mode !== 'join'; G.side = G.isHost ? 0 : 1;
+  let session = null;
+  const want = xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
+  if (want) {
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], optionalFeatures: ['plane-detection', 'mesh-detection'] }); }
+    catch (e) { return showOverlay('Impossible de démarrer la session XR', e.message, true); }
+  }
+  UI.landing.style.display = 'none';
+  G.ar = want === 'immersive-ar';
+  World.scene.background = G.ar ? null : new THREE.Color(0x05060c);
+  Input.init(); Local.init(); HUDX.init();
+  World.renderer.setAnimationLoop(loop);
+  G.netReady = connect(mode).catch(e => {
+    const msg = (e && e.type === 'peer-unavailable' ? 'Code inconnu ou partie fermée.' : (e && e.message) || String(e)) + ' Vérifiez le code et la connexion Internet.';
+    if (session) HUDX.openMenu('CONNEXION IMPOSSIBLE', msg, [{ label: 'QUITTER', cb: quitToMenu }]);
+    else showOverlay('Connexion impossible', msg, true);
+    throw e;
+  });
+  if (session) {
+    World.renderer.xr.setReferenceSpaceType('local-floor'); await World.renderer.xr.setSession(session);
+    World.renderer.xr.setFoveation?.(1);
+    session.addEventListener('end', () => location.reload());
+    Setup.start();
+  } else {
+    G.desktop = true; World.renderer.domElement.style.display = 'block'; World.renderer.domElement.style.position = 'fixed'; World.renderer.domElement.style.inset = '0'; document.getElementById('deskHelp').style.display = 'block';
+    const saved = prefs.get('room', null), dl = demoLocal();
+    try { await G.netReady; } catch { return; }
+    Match.begin(saved ? fromRelative(saved, dl.portal) : dl);
+  }
+}
+function quitToMenu() { Net.close(); const s = World.renderer.xr.getSession(); if (s) s.end(); else location.reload(); }
+function showOverlay(t, p, back) { UI.overlay.classList.add('on'); UI.ovT.textContent = t; UI.ovP.textContent = p; UI.ovB.style.display = back ? 'flex' : 'none'; if (back) UI.landing.style.display = ''; }
+UI.ovB.onclick = () => location.reload();
+
+// Page d'accueil
+(async () => {
+  const caps = document.getElementById('caps');
+  if (navigator.xr) { try { xrCaps.ar = await navigator.xr.isSessionSupported('immersive-ar'); } catch { } try { xrCaps.vr = await navigator.xr.isSessionSupported('immersive-vr'); } catch { } }
+  const pill = (ok, txt) => `<span class="pill ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✕'} ${txt}</span>`;
+  caps.innerHTML = xrCaps.ar ? pill(true, 'Réalité mixte (passthrough) disponible') + pill(true, 'WebXR')
+    : xrCaps.vr ? pill(false, 'Réalité mixte indisponible dans ce navigateur') + pill(true, 'Mode VR (pièce virtuelle)')
+    : pill(false, 'Pas de casque XR détecté') + '<span class="pill">Aperçu PC clavier/souris</span>';
+  const diff = document.getElementById('diff');
+  diff.innerHTML = PROFILES.map((p, i) => `<button class="btn ${i === difficulty ? 'amb' : 'ghost'}" data-d="${i}">${p.name}</button>`).join('');
+  diff.onclick = e => { const d = e.target.closest('[data-d]'); if (!d) return; difficulty = +d.dataset.d; prefs.set('diff', difficulty); diff.querySelectorAll('.btn').forEach((b, i) => b.className = 'btn ' + (i === difficulty ? 'amb' : 'ghost')); };
+  const prim = document.getElementById('prim'), hand = document.getElementById('hand');
+  prim.value = prefs.get('prim', 'rifle'); hand.value = prefs.get('hand', 'right');
+  prim.onchange = () => prefs.set('prim', prim.value); hand.onchange = () => prefs.set('hand', hand.value);
+  const info = document.getElementById('roomInfo');
+  info.textContent = prefs.get('room', null) ? 'Pièce enregistrée : il suffira de replacer le portail.' : 'Aucune pièce enregistrée : configuration au premier lancement.';
+  document.getElementById('bSetup').onclick = () => { prefs.set('room', null); info.textContent = 'Pièce effacée : vous la configurerez au prochain lancement.'; };
+  document.getElementById('bSolo').onclick = () => start('solo');
+  document.getElementById('bCreate').onclick = () => start('create');
+  document.getElementById('bPublic').onclick = () => start('public');
+  document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
+})();
+window.PB = { G, Host, Local, Phys, Zone, Match };

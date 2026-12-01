@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Portal Breach — FPS en réalité mixte</title>
+<meta name="description" content="Portal Breach : FPS multijoueur gratuit en réalité mixte (WebXR) pour Meta Quest et VIVE Focus Vision. Affrontez un ami à travers un portail qui relie vos deux maisons.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Exo+2:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: arcade futuriste, nuit néon. IDEA: une borne d'arcade dont l'écran est le portail.
+   PICTURE: portail elliptique animé en CSS, deux pièces de part et d'autre.
+   COLOUR: nuit #070814, cyan #3fe0ff (côté A), magenta #ff3d9a (côté B), ambre #ffc23d accent.
+   TYPE: Chakra Petch (titres), Exo 2 (texte). LAYOUT: portail en tête, panneau de jeu dessous, infos en bas. */
+:root{color-scheme:dark;--bg:#070814;--panel:#0d1124;--ink:#e6f6ff;--dim:#8ea6c0;--a:#3fe0ff;--b:#ff3d9a;--amb:#ffc23d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:radial-gradient(ellipse at 50% 0%,#18123a 0%,var(--bg) 60%);color:var(--ink);font:17px/1.55 "Exo 2",system-ui,sans-serif;min-height:100vh;overflow-x:clip}
+h1,h2,.btn{font-family:"Chakra Petch",sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:clamp(20px,4vw,48px) max(4vw,16px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+h1{font-size:clamp(38px,6vw,64px);line-height:1.02;margin:0;letter-spacing:.02em;text-wrap:balance}
+h1 span{color:var(--a)}
+.tag{color:var(--dim);margin:8px 0 0}
+.stage{position:relative;height:clamp(220px,34vw,360px);margin:28px 0;border-radius:24px;overflow:hidden;background:linear-gradient(90deg,#0a2033 0%,#0a0d1e 45%,#0a0d1e 55%,#2a0a22 100%)}
+.room{position:absolute;bottom:0;width:38%;height:55%;opacity:.85}
+.room.l{left:3%}.room.r{right:3%}
+.room i{position:absolute;bottom:0;border-radius:6px 6px 0 0}
+.room.l i{background:linear-gradient(#1d4f6e,#0e2a3d);box-shadow:0 0 18px #3fe0ff44}
+.room.r i{background:linear-gradient(#5a1d48,#2c0d24);box-shadow:0 0 18px #ff3d9a44}
+.portal{position:absolute;left:50%;top:50%;width:clamp(150px,22vw,240px);aspect-ratio:1/1.05;transform:translate(-50%,-50%);border-radius:50%;
+ background:radial-gradient(circle,#120b2e 35%,#3a1a8a 60%,transparent 72%);box-shadow:0 0 0 10px #2a3346,0 0 0 16px #141a2a,0 0 60px 10px #6a4cff88,inset 0 0 50px #3fe0ff99}
+.portal::before,.portal::after{content:"";position:absolute;inset:6%;border-radius:50%;border:4px solid transparent;border-top-color:var(--a);border-bottom-color:var(--b);animation:spin 3s linear infinite;filter:drop-shadow(0 0 8px #3fe0ff)}
+.portal::after{inset:14%;animation-duration:5s;animation-direction:reverse;border-top-color:var(--b);border-bottom-color:var(--a)}
+.shot{position:absolute;top:47%;height:3px;width:22%;background:linear-gradient(90deg,transparent,var(--amb),#fff);left:22%;animation:fire 1.6s ease-in infinite;border-radius:3px}
+.shot.b{left:auto;right:22%;top:55%;background:linear-gradient(270deg,transparent,var(--b),#fff);animation-delay:.8s}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes fire{0%{transform:translateX(0);opacity:0}20%{opacity:1}100%{transform:translateX(120%);opacity:0}}
+.shot.b{animation-name:fireb}@keyframes fireb{0%{transform:translateX(0);opacity:0}20%{opacity:1}100%{transform:translateX(-120%);opacity:0}}
+@media (prefers-reduced-motion:reduce){.portal::before,.portal::after,.shot{animation:none}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px}
+.card{background:var(--panel);border:1px solid #23304d;border-radius:18px;padding:22px;clip-path:polygon(0 14px,14px 0,calc(100% - 14px) 0,100% 14px,100% calc(100% - 14px),calc(100% - 14px) 100%,14px 100%,0 calc(100% - 14px))}
+.card h2{margin:0 0 10px;font-size:24px}
+.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;margin:10px 0 0;border:0;cursor:pointer;font-size:19px;font-weight:700;letter-spacing:.04em;color:#06101a;background:var(--a);
+ clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px)}
+.btn.b{background:var(--b);color:#fff}.btn.amb{background:var(--amb)}.btn.ghost{background:#1b2440;color:var(--ink)}
+.btn:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+input,select{width:100%;min-height:52px;font:600 22px "Chakra Petch",sans-serif;letter-spacing:.25em;text-transform:uppercase;text-align:center;background:#070a18;color:var(--amb);border:2px solid #2b3a60;border-radius:10px;margin-top:10px}
+select{letter-spacing:0;font-size:18px;text-transform:none;color:var(--ink)}
+.seg{display:flex;gap:8px;margin-top:10px}.seg .btn{margin:0;font-size:15px;min-height:48px}
+.status{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.pill{font-size:14px;padding:6px 12px;border-radius:999px;background:#151c33;color:var(--dim)}
+.pill.ok{color:#79ffb5}.pill.no{color:#ff8a8a}
+.note{color:var(--dim);font-size:15px}
+details{margin-top:28px;background:var(--panel);border-radius:14px;padding:16px 20px}
+summary{cursor:pointer;font-family:"Chakra Petch";font-size:19px}
+table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;border-bottom:1px solid #1d2742;vertical-align:top}td:first-child{color:var(--amb);white-space:nowrap;padding-right:14px}
+#overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:#000c;z-index:5;padding:20px;text-align:center}
+#overlay.on{display:flex}#overlay div{max-width:520px}
+#desk{position:fixed;inset:0;display:none;z-index:4}
+#desk.on{display:block}#deskHelp{position:fixed;left:12px;bottom:12px;z-index:6;background:#000a;padding:10px 14px;border-radius:10px;font-size:13px;display:none}
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div class="wrap" id="landing">
+ <header>
+  <div><h1>PORTAL <span>BREACH</span></h1><p class="tag">FPS en réalité mixte · deux maisons, un portail · gratuit, dans le navigateur du casque</p></div>
+ </header>
+ <div class="stage" aria-hidden="true">
+  <div class="room l"><i style="left:8%;width:40%;height:38%"></i><i style="left:58%;width:22%;height:62%"></i></div>
+  <div class="room r"><i style="left:10%;width:26%;height:55%"></i><i style="left:46%;width:44%;height:34%"></i></div>
+  <div class="portal"></div><div class="shot"></div><div class="shot b"></div>
+ </div>
+ <div class="status" id="caps"><span class="pill">Détection du casque…</span></div>
+ <div class="grid" style="margin-top:18px">
+  <div class="card"><h2>Entraînement contre l'IA</h2>
+   <div class="seg" id="diff"></div>
+   <button class="btn" id="bSolo">JOUER CONTRE L'IA</button>
+   <p class="note">Arène générée : cubes, prismes, colonnes, hexagones, barricades.</p></div>
+  <div class="card"><h2>Avec un ami</h2>
+   <button class="btn b" id="bCreate">CRÉER UNE PARTIE PRIVÉE</button>
+   <input id="code" maxlength="6" placeholder="CODE" autocomplete="off" aria-label="Code de la partie">
+   <button class="btn amb" id="bJoin">REJOINDRE AVEC LE CODE</button>
+   <button class="btn ghost" id="bPublic">RECHERCHE D'ADVERSAIRE PUBLIC</button></div>
+  <div class="card"><h2>Armurerie & réglages</h2>
+   <label class="note" for="prim">Arme principale</label>
+   <select id="prim"><option value="rifle">Fusil d'assaut AR-Nova</option><option value="sniper">Précision Lancet</option><option value="shotgun">Fusil à pompe Breacher</option></select>
+   <label class="note" for="hand">Main de tir</label>
+   <select id="hand"><option value="right">Droite</option><option value="left">Gauche</option></select>
+   <button class="btn ghost" id="bSetup">RECONFIGURER MA PIÈCE</button>
+   <p class="note" id="roomInfo"></p></div>
+ </div>
+ <details><summary>Commandes & sécurité</summary>
+  <table>
+   <tr><td>Gâchette (main de tir)</td><td>Tirer · lancer la grenade en relâchant · utiliser</td></tr>
+   <tr><td>A / X</td><td>Équipement suivant</td></tr>
+   <tr><td>B / Y</td><td>Éjecter le chargeur</td></tr>
+   <tr><td>Grip main libre à la hanche</td><td>Prendre un chargeur / une cartouche → l'amener sous l'arme</td></tr>
+   <tr><td>Grip main libre sur l'arrière de l'arme</td><td>Tirer vers vous pour armer (ou pomper)</td></tr>
+   <tr><td>Gâchette main libre</td><td>Bouclier énergétique</td></tr>
+   <tr><td>Joystick main libre cliqué</td><td>Refermer le portail 6 s (1 fois par manche)</td></tr>
+   <tr><td>Sécurité</td><td>Les limites natives du casque restent actives. Ne montez jamais sur vos meubles. Traverser le portail = mort ; sortir de sa zone en combat = manche perdue.</td></tr>
+  </table>
+  <p class="note">Sans casque (PC) : la page s'ouvre en aperçu — ZQSD/WASD, souris (clic droit pour regarder), clic gauche tirer, R recharger, 1 équipement suivant, G bouclier, F fermer le portail, Échap quitter.</p>
+ </details>
+ <details><summary>Ce que fait (et ne fait pas) la version web</summary>
+  <p class="note">Meta Quest (navigateur Meta) : passthrough et import automatique du sol, des murs et des meubles via le Space Setup (si le navigateur les expose). VIVE Focus Vision : selon le navigateur, réalité mixte ou mode VR ; les meubles s'ajoutent au laser en quelques secondes. Seule la géométrie (boîtes) est envoyée à l'adversaire, jamais d'image. Le multijoueur passe en pair-à-pair (WebRTC via le service gratuit PeerJS) : sur certains réseaux très filtrés, la connexion directe peut échouer.</p>
+ </details>
+</div>
+<div id="overlay"><div><h2 id="ovT">Chargement…</h2><p id="ovP" class="note"></p><button class="btn ghost" id="ovB" style="display:none">RETOUR</button></div></div>
+<div id="deskHelp">ZQSD/WASD · clic droit = regarder · clic gauche = tirer · R recharger · 1 suivant · G bouclier · F portail · Échap quitter</div>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module" src="game.js"></script>
+</body>
+</html>
