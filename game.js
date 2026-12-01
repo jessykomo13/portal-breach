@@ -399,7 +399,7 @@ const Input = {
       cam.rotation.set(d.pitch, d.yaw, 0, 'YXZ');
       const mk = (off, btns) => { const p = cam.localToWorld(off.clone()); return { pos: p, q: cam.quaternion.clone(), btn: btns, prev: this._prev?.[btns.id] || [], vel: f.clone().multiplyScalar(6).add(V3(0, 2, 0)) }; };
       const R = mk(V3(0.16, -0.18, -0.45), [d.fire, k.KeyE, 0, 0, k.Digit1, k.KeyR]); R.btn.id = 'r';
-      const L = mk(V3(-0.18, -0.25, -0.35), [k.KeyG, k.KeyT, 0, k.KeyF, 0, 0]); L.btn.id = 'l';
+      const L = mk(V3(-0.18, -0.25, -0.35), [k.KeyG, k.KeyT, 0, k.KeyF, k.KeyC, k.KeyX]); L.btn.id = 'l';
       this._prev = { r: this.state?.main?.btn.slice() || [], l: this.state?.off?.btn.slice() || [] };
       R.prev = this._prev.r; L.prev = this._prev.l;
       this.state = { main: R, off: L };
@@ -478,6 +478,28 @@ const Local = {
     this.shieldUp = !!(off && Input.held(off, 0) && me.shield > 1 && !this.held);
     if (off && Input.down(off, 0) && this.shieldUp) Audio.play('shield', null, 0.4);
     if (off && Input.down(off, 3)) Net.act({ t: 'seal' });
+    // Lancer rapide sans changer d'arme : X/A main libre = grenade, Y/B main libre = fumigène
+    if (off && Input.down(off, 4)) this.throwNade('frag', main, false);
+    if (off && Input.down(off, 5)) this.throwNade('smoke', main, false);
+    if (this.arc && this.cur !== 'frag' && this.cur !== 'smoke') this.arc.visible = false;
+  },
+  // Vitesse de lancer visée : direction de la main de tir, ~10 m/s, avec un peu d'élévation
+  aimVel(h) { const d = V3(0, 0, -1).applyQuaternion(h.q); return d.multiplyScalar(10).add(V3(0, 2.2, 0)); },
+  throwNade(type, h, physical) {
+    const me = this.me; if (!me || (type === 'frag' ? me.frag : me.smoke) <= 0) { Audio.play('empty'); return; }
+    let v = physical ? h.vel.clone().multiplyScalar(1.4) : this.aimVel(h);
+    const speed = Math.min(16, v.length());
+    const av = v.clone().transformDirection(World.arena.matrixWorld.clone().invert()).multiplyScalar(speed);
+    const from = h.pos.clone().add(V3(0, 0, -0.12).applyQuaternion(h.q));
+    Net.act({ t: 'nade', type, p: toArena(from).toArray(), v: av.toArray() });
+    Audio.play('rack', null, 0.5); Input.pulse('main', 0.5, 60);
+  },
+  // Trajectoire prévue (pointillés) quand une grenade est en main
+  showArc(h) {
+    if (!this.arc) { this.arc = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(40 * 3), 3)), new THREE.PointsMaterial({ color: 0xffa040, size: 0.04 })); this.arc.frustumCulled = false; World.scene.add(this.arc); }
+    const a = this.arc.geometry.attributes.position, v = this.aimVel(h), p = h.pos.clone(); let n = 0;
+    for (let i = 0; i < 40; i++) { const t = i * 0.05; const q = p.clone().addScaledVector(v, t).add(V3(0, -4.905 * t * t, 0)); if (q.y < World.floorY) break; a.array.set([q.x, q.y, q.z], i * 3); n++; }
+    a.needsUpdate = true; this.arc.geometry.setDrawRange(0, n); this.arc.visible = true;
   },
   muzzle() { const P = this.model.userData.P; const o = P.muzzle.getWorldPosition(V3()); const q = P.muzzle.getWorldQuaternion(new THREE.Quaternion()); return { o, d: V3(0, 0, -1).applyQuaternion(q) }; },
   gun(W, main, off) {
@@ -536,11 +558,10 @@ const Local = {
     const me = this.me;
     if (this.cur === 'frag' || this.cur === 'smoke') {
       const n = this.cur === 'frag' ? me.frag : me.smoke; this.model.visible = n > 0;
-      if (n > 0 && Input.up(main, 0)) {
-        let v = main.vel.clone(); if (G.desktop || v.length() < 1.5) v = V3(0, 0, -7).applyQuaternion(main.q).add(V3(0, 2, 0)); else v.multiplyScalar(1.25);
-        const av = v.transformDirection(World.arena.matrixWorld.clone().invert()).multiplyScalar(Math.min(17, v.length()));
-        Net.act({ t: 'nade', type: this.cur, p: toArena(main.pos).toArray(), v: av.toArray() }); Input.pulse('main', 0.4, 50);
-      }
+      if (n > 0) this.showArc(main);
+      // gâchette = lancer visé immédiat ; un vrai geste de lancer (main rapide) est aussi pris en compte au relâchement
+      if (n > 0 && Input.down(main, 0)) this.throwNade(this.cur, main, false);
+      else if (n > 0 && Input.up(main, 0) && main.vel.length() > 3) this.throwNade(this.cur, main, true);
     } else if (this.cur === 'medkit') {
       if (Input.down(main, 0)) { if (G.desktop || main.pos.distanceTo(World.head) < 0.45) Net.act({ t: 'med' }); else Audio.play('empty'); }
     } else if (this.cur === 'barricade') {
@@ -1059,7 +1080,7 @@ const HUDX = {
       P.text('VIE', 0.06, 0.16, 20, '#8ea6c0', 'left', 600); P.bar(0.2, 0.09, 0.74, 0.13, me.hp / MAXHP, '#50ffa0');
       P.text('BOUCL.', 0.06, 0.36, 18, '#8ea6c0', 'left', 600); P.bar(0.2, 0.31, 0.74, 0.08, me.shield / 100, '#50b0ff');
       P.text(Local.ammoText() || '', 0.5, 0.55, 24); P.text(`G ${me.frag}  F ${me.smoke}  S ${me.med}  B ${me.bar}`, 0.5, 0.72, 20, '#8ea6c0', 'center', 500);
-      P.text(Zone.warn > 0.3 ? 'LIMITE DE ZONE — RECULEZ' : (G.phase === 'combat' && !G.sealUsed[G.side] ? 'Joystick : fermer le portail' : ''), 0.5, 0.88, 17, Zone.warn > 0.3 ? '#ff6070' : '#ffc23d', 'center', 600);
+      P.text(Zone.warn > 0.3 ? 'LIMITE DE ZONE — RECULEZ' : (G.phase === 'combat' ? 'X grenade · Y fumigène' + (!G.sealUsed[G.side] ? ' · joystick portail' : '') : ''), 0.5, 0.88, 17, Zone.warn > 0.3 ? '#ff6070' : '#ffc23d', 'center', 600);
       P.commit();
     }
   },

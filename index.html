@@ -93,11 +93,13 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
  </div>
  <details><summary>Commandes & sécurité</summary>
   <table>
-   <tr><td>Gâchette (main de tir)</td><td>Tirer · lancer la grenade en relâchant · utiliser</td></tr>
+   <tr><td>Gâchette (main de tir)</td><td>Tirer · utiliser · lancer la grenade sélectionnée (trajectoire affichée)</td></tr>
    <tr><td>A / X</td><td>Équipement suivant</td></tr>
-   <tr><td>B / Y</td><td>Éjecter le chargeur</td></tr>
+   <tr><td>B / Y (main de tir)</td><td>Recharger (automatique aussi quand le chargeur est vide)</td></tr>
    <tr><td>Grip main libre à la hanche</td><td>Prendre un chargeur / une cartouche → l'amener sous l'arme</td></tr>
    <tr><td>Grip main libre sur l'arrière de l'arme</td><td>Tirer vers vous pour armer (ou pomper)</td></tr>
+   <tr><td>X / A main libre</td><td>Lancer une grenade là où vise votre arme (sans changer d'arme)</td></tr>
+   <tr><td>Y / B main libre</td><td>Lancer un fumigène</td></tr>
    <tr><td>Gâchette main libre</td><td>Bouclier énergétique</td></tr>
    <tr><td>Joystick main libre cliqué</td><td>Refermer le portail 6 s (1 fois par manche)</td></tr>
    <tr><td>Sécurité</td><td>Les limites natives du casque restent actives. Ne montez jamais sur vos meubles. Traverser le portail = mort ; sortir de sa zone en combat = manche perdue.</td></tr>
@@ -109,8 +111,8 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
  </details>
 </div>
 <div id="overlay"><div><h2 id="ovT">Chargement…</h2><p id="ovP" class="note"></p><button class="btn ghost" id="ovB" style="display:none">RETOUR</button></div></div>
-<div id="deskHelp">ZQSD/WASD · clic droit = regarder · clic gauche = tirer · R recharger · 1 suivant · G bouclier · F portail · Échap quitter</div>
+<div id="deskHelp">ZQSD/WASD · clic droit = regarder · clic gauche = tirer · R recharger · 1 suivant · C grenade · X fumigène · G bouclier · F portail · Échap quitter</div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script type="module" src="game.js?v=8"></script>
+<script type="module" src="game.js?v=9"></script>
 </body>
 </html>
