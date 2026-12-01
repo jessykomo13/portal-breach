@@ -3,6 +3,15 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
+// Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
+const VERSION = 'v14';
+const CHANGES = [
+  ['v14', 'Numéro de version visible partout'],
+  ['v13', 'Meubles qui réapparaissent · lueur orange · DÉPLACER TOUT · ENREGISTRER · jeu avec les mains'],
+  ['v12', 'Point orange de fermeture plus petit'],
+  ['v11', 'PC et téléphone · barre de visée des grenades'],
+  ['v10', 'Déplacer et tourner un meuble'],
+];
 const PW = 2.2, PH = 2.3, RX = PW / 2, RY = PH / 2;       // portail elliptique, base au sol
 const MAXHP = 100, PREP = 25, COMBAT = 100, ROUNDEND = 6, WIN_ROUNDS = 4;
 const NADE_DT = 1 / 240;
@@ -1088,7 +1097,7 @@ const HUDX = {
   closeMenu() { this.menuOpen = false; this.menu.mesh.visible = false; if (G.desktop) Flat.closeMenu(); },
   drawMenu() {
     if (G.desktop) { Flat.setSub(this.menuSub); return; }
-    const P = this.menu; P.frame('#3fe0ff'); P.text(this.menuTitle, 0.5, 0.12, 64); P.text(this.menuSub || '', 0.5, 0.24, 28, '#8ea6c0', 'center', 500);
+    const P = this.menu; P.frame('#3fe0ff'); P.text(this.menuTitle, 0.5, 0.12, 64); P.text(VERSION, 0.97, 0.05, 22, '#8ea6c0', 'right', 600); P.text(this.menuSub || '', 0.5, 0.24, 28, '#8ea6c0', 'center', 500);
     const n = this.buttons.length, cols = n > 4 ? 2 : 1;
     this.buttons.forEach((b, i) => {
       const c = i % cols, r = Math.floor(i / cols), w = cols === 2 ? 0.42 : 0.6, x = cols === 2 ? 0.06 + c * 0.46 : 0.2, rows = Math.ceil(n / cols), gap = Math.min(0.13, 0.64 / rows), bh = gap * 0.8, y = 0.3 + r * gap;
@@ -1132,7 +1141,7 @@ const HUDX = {
     B.text(String(G.scores[G.side]), 0.1, 0.5, 64, G.side === 0 ? '#3fe0ff' : '#ff3d9a'); B.text(String(G.scores[1 - G.side]), 0.9, 0.5, 64, G.side === 0 ? '#ff3d9a' : '#3fe0ff');
     B.text('MANCHE ' + Math.max(1, G.round), 0.5, 0.22, 24, '#8ea6c0', 'center', 500); B.text(`${mm}:${ss}`, 0.5, 0.52, 52);
     const label = { setup: 'CONFIGURATION DE LA PIÈCE', wait: G.mode === 'solo' ? 'GÉNÉRATION DE L\'ARÈNE' : 'EN ATTENTE DE L\'ADVERSAIRE' + (Net.code && !Net.code.startsWith('PUB') ? ' · CODE ' + Net.code : ''), prep: 'PRÉPARATION · PORTAIL FERMÉ', combat: open ? 'COMBAT · PORTAIL OUVERT' : 'PORTAIL FERMÉ · RÉORGANISEZ-VOUS', end: 'FIN DE MANCHE', over: 'FIN DE PARTIE' }[G.phase] || '';
-    B.text(label, 0.5, 0.83, 22, '#ffc23d', 'center', 600); B.commit();
+    B.text(label, 0.5, 0.83, 22, '#ffc23d', 'center', 600); B.text(VERSION, 0.97, 0.12, 18, '#8ea6c0', 'right', 600); B.commit();
     if (me) {
       const P = this.wrist; P.frame(Zone.warn > 0.3 ? '#ff4455' : '#3fe0ff');
       P.text('VIE', 0.06, 0.16, 20, '#8ea6c0', 'left', 600); P.bar(0.2, 0.09, 0.74, 0.13, me.hp / MAXHP, '#50ffa0');
@@ -1545,7 +1554,7 @@ const Flat = {
       #fm button{min-height:52px;font:700 17px "Chakra Petch",sans-serif;color:#06101a;background:#3fe0ff;border:0;border-radius:10px;cursor:pointer}`;
     document.head.appendChild(css);
     const fx = document.createElement('div'); fx.id = 'fx'; document.body.appendChild(fx); this.el = fx;
-    fx.innerHTML = '<div class="cross"></div>' + (IS_MOBILE
+    fx.innerHTML = `<div style="position:absolute;right:10px;top:8px;color:#8ea6c0;font-size:13px">${VERSION}</div>` + '<div class="cross"></div>' + (IS_MOBILE
       ? '<div class="look"></div><div class="joy"><i></i></div><div class="btns"><b data-k="KeyC">GRE-<br>NADE</b><b data-k="KeyX">FUMI-<br>GÈNE</b><b data-k="fire" class="fire">TIR</b><b data-k="KeyR">RECHAR-<br>GER</b><b data-k="Digit1">ARME</b><b data-k="KeyG">BOU-<br>CLIER</b><b data-k="KeyF">PORTAIL</b><b data-k="ControlLeft">ACCROU-<br>PIR</b></div><div class="pause">☰</div>'
       : '<div class="hint">Cliquez pour viser à la souris · Échap = menu</div>');
     const m = document.createElement('div'); m.id = 'fm'; m.innerHTML = '<div><h2></h2><p></p><div class="g"></div></div>'; document.body.appendChild(m); this.menuEl = m;
@@ -1582,7 +1591,7 @@ const Flat = {
   pause() { HUDX.openMenu('PAUSE', 'La partie continue pendant la pause', [{ label: 'REPRENDRE', cb: () => HUDX.closeMenu() }, { label: 'QUITTER', cb: quitToMenu }]); },
   menu(title, sub, buttons) {
     if (document.pointerLockElement) document.exitPointerLock();
-    const m = this.menuEl; m.querySelector('h2').textContent = title; m.querySelector('p').textContent = sub || '';
+    const m = this.menuEl; m.querySelector('h2').textContent = title + '  ·  ' + VERSION; m.querySelector('p').textContent = sub || '';
     const g = m.querySelector('.g'); g.innerHTML = '';
     for (const b of buttons) { const el = document.createElement('button'); el.textContent = b.label; if (b.color) el.style.background = b.color; el.onclick = () => { Audio.play('click'); b.cb(); }; g.appendChild(el); }
     m.classList.add('on');
@@ -1666,6 +1675,7 @@ UI.ovB.onclick = () => location.reload();
 
 // Page d'accueil
 (async () => {
+  const ver = document.getElementById('ver'); if (ver) { ver.textContent = 'Version ' + VERSION; document.getElementById('changes').innerHTML = CHANGES.map(([v, t]) => `<tr><td>${v}</td><td>${t}</td></tr>`).join(''); }
   const caps = document.getElementById('caps');
   if (navigator.xr && !IS_MOBILE) { try { xrCaps.ar = await navigator.xr.isSessionSupported('immersive-ar'); } catch { } try { xrCaps.vr = await navigator.xr.isSessionSupported('immersive-vr'); } catch { } }
   const pill = (ok, txt) => `<span class="pill ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✕'} ${txt}</span>`;

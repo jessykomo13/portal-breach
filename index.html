@@ -66,6 +66,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
 <div class="wrap" id="landing">
  <header>
   <div><h1>PORTAL <span>BREACH</span></h1><p class="tag">FPS en réalité mixte · deux maisons, un portail · gratuit, sur casque, PC et téléphone</p></div>
+  <span class="pill ok" id="ver" style="font-size:18px;padding:8px 16px">Version …</span>
  </header>
  <div class="stage" aria-hidden="true">
   <div class="room l"><i style="left:8%;width:40%;height:38%"></i><i style="left:58%;width:22%;height:62%"></i></div>
@@ -91,6 +92,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
    <button class="btn ghost" id="bSetup">RECONFIGURER MA PIÈCE</button>
    <p class="note" id="roomInfo"></p></div>
  </div>
+ <details><summary>Nouveautés par version</summary><table id="changes"></table></details>
  <details><summary>Commandes & sécurité</summary>
   <table>
    <tr><td>Gâchette (main de tir)</td><td>Tirer · utiliser · lancer la grenade sélectionnée (trajectoire affichée)</td></tr>
@@ -114,6 +116,6 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
 <div id="overlay"><div><h2 id="ovT">Chargement…</h2><p id="ovP" class="note"></p><button class="btn ghost" id="ovB" style="display:none">RETOUR</button></div></div>
 <div id="deskHelp">Clic = viser à la souris · ZQSD/WASD bouger · clic gauche tirer · R recharger · 1 arme suivante · C maintenu = viser la grenade, relâcher = lancer · X fumigène · G bouclier · F portail · Ctrl accroupi · Échap menu</div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script type="module" src="game.js?v=13"></script>
+<script type="module" src="game.js?v=14"></script>
 </body>
 </html>
