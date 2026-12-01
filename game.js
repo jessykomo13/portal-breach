@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v17';
+const VERSION = 'v18';
 const CHANGES = [
+  ['v18', 'Main entière affichée (doigts) · position = paume, direction = poignet : ouvrir/fermer la main ne bouge plus la visée'],
   ['v17', 'Diagnostic complet des mains · position par articulations / grip · option « forcer le suivi des mains » et mode VR'],
   ['v16', 'Mains suivies dans l\'espace (comme les manettes) · laser et lueur sur chaque main'],
   ['v15', 'Mains : prise en charge du pincement « select » du casque · diagnostic des entrées'],
@@ -468,8 +469,8 @@ const Input = {
         // 1) main articulée : position du poignet/index, direction poignet → bout du majeur
         if (x.hand && x.hand.get) {
           const jp = n => { const j = x.hand.get(n); return j ? frame.getJointPose(j, ref) : null; };
-          const w = jp('wrist'), im = jp('index-finger-metacarpal') || jp('middle-finger-metacarpal'), mt = jp('middle-finger-tip') || jp('index-finger-tip');
-          if (w && im) { const a = w.transform.position, b = im.transform.position, o = (mt || im).transform.orientation; pose = { transform: { position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }, orientation: o } }; via = 'articulations'; }
+          const w = jp('wrist'), k = jp('middle-finger-phalanx-proximal') || jp('index-finger-phalanx-proximal') || jp('middle-finger-metacarpal');
+          if (w) { const a = w.transform.position, b = k ? k.transform.position : a; pose = { transform: { position: { x: a.x + (b.x - a.x) * 0.5, y: a.y + (b.y - a.y) * 0.5, z: a.z + (b.z - a.z) * 0.5 }, orientation: w.transform.orientation } }; via = 'articulations (paume)'; }
         }
         // 2) rayon de visée suivi (manette ou main) ; un rayon « regard » ne donne que la tête → ignoré
         if (!pose && x.targetRaySpace && x.targetRayMode !== 'gaze' && x.targetRayMode !== 'screen') { pose = frame.getPose(x.targetRaySpace, ref); if (pose) via = 'rayon'; }
@@ -504,27 +505,44 @@ const Input = {
     const tips = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'].map(P), was = h.pinch || [false, false, false, false];
     h.pinch = tips.map((t, i) => !!t && (t.distanceTo(thumb) < (was[i] ? 0.035 : 0.018)));
     // une seule action à la fois (le pincement le plus net), sauf index + majeur
-    // affichage des articulations en mode VR (en réalité mixte on voit ses vraies mains)
-    if (!G.ar) {
-      if (!h.viz) { h.viz = new THREE.InstancedMesh(new THREE.SphereGeometry(0.008, 8, 6), new THREE.MeshBasicMaterial({ color: 0x9fe8ff }), 25); h.viz.frustumCulled = false; World.scene.add(h.viz); }
-      let i = 0; const mtx = new THREE.Matrix4(); for (const j of hand.values()) { const p = frame.getJointPose(j, ref); if (p && i < 25) { mtx.fromArray(p.transform.matrix); h.viz.setMatrixAt(i++, mtx); } }
-      h.viz.count = i; h.viz.instanceMatrix.needsUpdate = true;
-    }
+    this.skeleton(h, hand, frame, ref);
     const [ix, md, rg, pk] = h.pinch;
     const b = [ix && !md, md && !ix, false, ix && md, rg && !ix && !md, pk && !ix && !md && !rg];
     h.isHand = true; return b;
   },
+  // Main entière : articulations + os de chaque doigt
+  skeleton(h, hand, frame, ref) {
+    const F = ['thumb', 'index-finger', 'middle-finger', 'ring-finger', 'pinky-finger'];
+    const chain = f => f === 'thumb' ? ['wrist', 'thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip'] : ['wrist', f + '-metacarpal', f + '-phalanx-proximal', f + '-phalanx-intermediate', f + '-phalanx-distal', f + '-tip'];
+    if (!h.sk) {
+      const joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.85, depthTest: false }), 26); joints.frustumCulled = false; joints.renderOrder = 45;
+      const bones = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(24 * 2 * 3), 3)), new THREE.LineBasicMaterial({ color: 0x3fe0ff, transparent: true, opacity: 0.9, depthTest: false })); bones.frustumCulled = false; bones.renderOrder = 44;
+      World.scene.add(joints, bones); h.sk = { joints, bones };
+    }
+    const pos = {}, mtx = new THREE.Matrix4(), q = new THREE.Quaternion(); let i = 0;
+    for (const [name, j] of hand.entries ? hand.entries() : []) {
+      const p = frame.getJointPose(j, ref); if (!p) continue;
+      const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); pos[name] = v;
+      const r = Math.max(0.004, (p.radius || 0.008) * 0.7); mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i++, mtx);
+    }
+    h.sk.joints.count = i; h.sk.joints.instanceMatrix.needsUpdate = true;
+    const a = h.sk.bones.geometry.attributes.position; let n = 0;
+    for (const f of F) { const c = chain(f); for (let k = 0; k + 1 < c.length; k++) { const p0 = pos[c[k]], p1 = pos[c[k + 1]]; if (p0 && p1 && n < 48) { a.array.set(p0.toArray(), n * 3); a.array.set(p1.toArray(), n * 3 + 3); n += 2; } } }
+    a.needsUpdate = true; h.sk.bones.geometry.setDrawRange(0, n);
+    const pressed = h.pinch && h.pinch.some(Boolean); h.sk.joints.material.color.setHex(pressed ? 0x80ffb0 : 0x9fe8ff);
+  },
   // Lueur autour de chaque main + laser (la « tige ») pour voir où l'on vise
   viz(side, h) {
     const V = (this.vz = this.vz || {})[side] || (this.vz[side] = (() => {
-      const glow = mesh(new THREE.SphereGeometry(0.035, 16, 10), M.add(0x3fe0ff, 0.35), World.scene);
+      const glow = mesh(new THREE.SphereGeometry(0.022, 16, 10), M.add(0x3fe0ff, 0.3), World.scene);
       const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0x66ddff, transparent: true, opacity: 0.8 }));
       World.scene.add(ray); return { glow, ray };
     })());
     const pressed = h.btn && (h.btn[0] || h.btn[1]);
     const ok = h.tracked !== false; V.glow.position.copy(h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = ok;
     const isMain = (side === 'right') === this.mainRight, long = Setup.active || HUDX.menuOpen;
-    V.ray.visible = ok && (isMain || long); V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
+    V.ray.visible = ok && (isMain || long);
+    if (h.sk) h.sk.joints.visible = h.sk.bones.visible = ok && !!h.src.hand; V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
     V.ray.material.color.setHex(pressed ? 0x50ffa0 : 0x66ddff);
   },
   down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
