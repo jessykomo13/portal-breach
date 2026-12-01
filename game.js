@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v16';
+const VERSION = 'v17';
 const CHANGES = [
+  ['v17', 'Diagnostic complet des mains · position par articulations / grip · option « forcer le suivi des mains » et mode VR'],
   ['v16', 'Mains suivies dans l\'espace (comme les manettes) · laser et lueur sur chaque main'],
   ['v15', 'Mains : prise en charge du pincement « select » du casque · diagnostic des entrées'],
   ['v14', 'Numéro de version visible partout'],
@@ -396,6 +397,21 @@ const Input = {
     session.addEventListener('selectstart', e => set(e, 'sel', true)); session.addEventListener('selectend', e => set(e, 'sel', false));
     session.addEventListener('squeezestart', e => set(e, 'sq', true)); session.addEventListener('squeezeend', e => set(e, 'sq', false));
   },
+  diagnose(frame) {
+    const s = World.renderer.xr.getSession(), ref = World.renderer.xr.getReferenceSpace(); if (!s) return ['Pas de session XR (PC / téléphone)'];
+    const L = [], f = s.enabledFeatures ? [...s.enabledFeatures] : null;
+    L.push(`Session : ${G.ar ? 'réalité mixte' : 'VR'} · fonctions accordées : ${f ? f.join(', ') : 'inconnues (non exposé)'}`);
+    L.push(`Suivi des mains : ${f ? (f.includes('hand-tracking') ? 'ACCORDÉ' : 'NON accordé par le navigateur') : '?'} · sources d'entrée : ${s.inputSources.length}`);
+    [...s.inputSources].forEach((x, i) => {
+      let jc = 0; if (x.hand && frame && ref) for (const j of x.hand.values()) if (frame.getJointPose(j, ref)) jc++;
+      const P = sp => { const p = sp && frame && ref ? frame.getPose(sp, ref) : null; return p ? `(${p.transform.position.x.toFixed(2)}, ${p.transform.position.y.toFixed(2)}, ${p.transform.position.z.toFixed(2)})` : '—'; };
+      const hd = this.hands.left?.src === x ? this.hands.left : this.hands.right?.src === x ? this.hands.right : null;
+      L.push(`#${i} côté ${x.handedness} · mode ${x.targetRayMode} · profils ${(x.profiles || []).slice(0, 2).join('/') || '—'}`);
+      L.push(`   main articulée : ${x.hand ? jc + '/25 articulations' : 'non'} · manette : ${x.gamepad ? x.gamepad.buttons.length + ' boutons' : 'non'} · rayon ${P(x.targetRaySpace)} · grip ${P(x.gripSpace)} · utilisé : ${hd ? hd.via : '—'}`);
+    });
+    if (!s.inputSources.length) L.push('Aucune source : posez les manettes et montrez vos mains devant le casque.');
+    return L;
+  },
   describe() {
     const s = World.renderer.xr.getSession(); if (!s) return 'PC / téléphone';
     const src = [...s.inputSources]; if (!src.length) return 'Aucune entrée détectée (ni manette ni main)';
@@ -448,10 +464,18 @@ const Input = {
         const x = pick[side]; if (!x) { if (this.hands[side] && now() - (this.hands[side].seen || 0) > 0.5) this.hands[side] = null; continue; }
         let h = this.hands[side]; if (!h || h.src !== x) { h = this.hands[side] = { src: x, prev: [], btn: [], pos: h?.pos || V3(), q: h?.q || new THREE.Quaternion(), vel: V3(), hist: [] }; }
         // pose : rayon de visée ; à défaut, articulation de l'index ou du poignet
-        let pose = x.targetRaySpace ? frame.getPose(x.targetRaySpace, ref) : null;
-        if (!pose && x.gripSpace) pose = frame.getPose(x.gripSpace, ref);
-        if (!pose && x.hand) { const j = x.hand.get('index-finger-metacarpal') || x.hand.get('wrist'); if (j) pose = frame.getJointPose(j, ref); }
-        if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); h.seen = now(); }
+        let pose = null, via = 'aucune';
+        // 1) main articulée : position du poignet/index, direction poignet → bout du majeur
+        if (x.hand && x.hand.get) {
+          const jp = n => { const j = x.hand.get(n); return j ? frame.getJointPose(j, ref) : null; };
+          const w = jp('wrist'), im = jp('index-finger-metacarpal') || jp('middle-finger-metacarpal'), mt = jp('middle-finger-tip') || jp('index-finger-tip');
+          if (w && im) { const a = w.transform.position, b = im.transform.position, o = (mt || im).transform.orientation; pose = { transform: { position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }, orientation: o } }; via = 'articulations'; }
+        }
+        // 2) rayon de visée suivi (manette ou main) ; un rayon « regard » ne donne que la tête → ignoré
+        if (!pose && x.targetRaySpace && x.targetRayMode !== 'gaze' && x.targetRayMode !== 'screen') { pose = frame.getPose(x.targetRaySpace, ref); if (pose) via = 'rayon'; }
+        if (!pose && x.gripSpace) { pose = frame.getPose(x.gripSpace, ref); if (pose) via = 'grip'; }
+        h.via = via; h.mode = x.targetRayMode;
+        if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); h.seen = now(); h.tracked = true; } else h.tracked = false;
       }
     }
     const st = {};
@@ -498,9 +522,9 @@ const Input = {
       World.scene.add(ray); return { glow, ray };
     })());
     const pressed = h.btn && (h.btn[0] || h.btn[1]);
-    V.glow.position.copy(h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = true;
+    const ok = h.tracked !== false; V.glow.position.copy(h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = ok;
     const isMain = (side === 'right') === this.mainRight, long = Setup.active || HUDX.menuOpen;
-    V.ray.visible = isMain || long; V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
+    V.ray.visible = ok && (isMain || long); V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
     V.ray.material.color.setHex(pressed ? 0x50ffa0 : 0x66ddff);
   },
   down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
@@ -1111,7 +1135,18 @@ const Zone = {
 
 // ============================================================ HUD & MENUS EN XR
 const HUDX = {
-  hover: -1,
+  hover: -1, diagOn: false,
+  toggleDiag() {
+    this.diagOn = !this.diagOn;
+    if (!this.diagP) { this.diagP = new Panel(1.0, 0.5, 1000); World.scene.add(this.diagP.mesh); }
+    this.diagP.mesh.visible = this.diagOn;
+  },
+  updateDiag(frame) {
+    if (!this.diagOn || !this.diagP) return; if ((this.diagT2 = (this.diagT2 || 0) - 1) > 0) return; this.diagT2 = 15;
+    const P = this.diagP; P.frame('#ffc23d'); P.text('DIAGNOSTIC DES MAINS · ' + VERSION, 0.5, 0.08, 34, '#ffc23d');
+    Input.diagnose(frame).slice(0, 11).forEach((l, i) => P.text(l.slice(0, 110), 0.03, 0.18 + i * 0.075, 19, '#e6f6ff', 'left', 500)); P.commit();
+    this.place(P.mesh, 0.75, 0.15, -1.1, 2); P.mesh.rotateY(-0.5);
+  },
   banner: null, wrist: null, center: null, menu: null, flash: null, marker: null, centerUntil: 0, dmg: 0, hm: 0, menuOpen: false, buttons: [], lazy: V3(), lazyQ: new THREE.Quaternion(),
   init() {
     this.banner = new Panel(0.62, 0.12, 620); this.wrist = new Panel(0.16, 0.1, 400); this.center = new Panel(0.8, 0.22, 800); this.menu = new Panel(0.9, 0.6, 900);
@@ -1268,6 +1303,7 @@ const Setup = {
       { label: 'VALIDER LE SOL', cb: () => this.confirmFloor(), color: '#50ffa0' },
       { label: 'RECOMMENCER', cb: () => { this.minY = Infinity; this.say('Reposez une manette au sol.'); } },
       { label: 'GARDER LE SOL DU CASQUE', cb: () => { World.floorY = 0; this.mainMenu(); } },
+      { label: 'DIAGNOSTIC MAINS', cb: () => HUDX.toggleDiag(), color: '#ffc23d' },
     ]);
   },
   confirmFloor() {
@@ -1287,6 +1323,7 @@ const Setup = {
       b('IMPORTER (CASQUE)', () => this.importSensors()),
       b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
       b('REFAIRE LE SOL', () => this.floorMenu()),
+      b('DIAGNOSTIC MAINS', () => HUDX.toggleDiag(), '#ffc23d'),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
       b('DÉPLACER TOUT', () => { this.tool = 'moveAll'; this.say('Maintenez la gâchette : tous les meubles et la zone suivent le laser · joystick = tourner l\'ensemble · relâchez pour poser.'); }, '#50b0ff'),
       b('ENREGISTRER', () => { if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; } prefs.set('room', toRelative(this.local)); Audio.play('place'); this.say('Pièce enregistrée : elle sera reprise au prochain lancement.'); }, '#50ffa0'),
@@ -1669,7 +1706,7 @@ function step(t, frame) {
     if (G.isHost) Host.tick(dt);
     Net.tick(); Client.update(dt);
   }
-  FX.update(dt); HUDX.update(dt);
+  FX.update(dt); HUDX.update(dt); HUDX.updateDiag(frame);
 }
 
 // ============================================================ DÉMARRAGE
@@ -1687,10 +1724,11 @@ async function start(mode) {
   G.mode = mode; Input.mainRight = prefs.get('hand', 'right') !== 'left';
   G.isHost = mode !== 'join'; G.side = G.isHost ? 0 : 1;
   let session = null;
-  const want = xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
+  const xm = document.getElementById('xrmode')?.value || 'auto', force = document.getElementById('forceHands')?.checked;
+  const want = xm === 'vr' && xrCaps.vr ? 'immersive-vr' : xm === 'ar' && xrCaps.ar ? 'immersive-ar' : xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
   if (want) {
-    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking'] }) }); }
-    catch (e) { return showOverlay('Impossible de démarrer la session XR', e.message, true); }
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: force ? ['local-floor', 'hand-tracking'] : ['local-floor'], handTracking: { frequencyHint: 'high' }, ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking'] }) }); }
+    catch (e) { return showOverlay('Impossible de démarrer la session XR', (force ? 'Le navigateur refuse le suivi des mains obligatoire : il ne le prend probablement pas en charge. Décochez « Forcer le suivi des mains ». ' : '') + e.message, true); }
   }
   UI.landing.style.display = 'none';
   G.ar = want === 'immersive-ar';
@@ -1733,6 +1771,7 @@ UI.ovB.onclick = () => location.reload();
   diff.onclick = e => { const d = e.target.closest('[data-d]'); if (!d) return; difficulty = +d.dataset.d; prefs.set('diff', difficulty); diff.querySelectorAll('.btn').forEach((b, i) => b.className = 'btn ' + (i === difficulty ? 'amb' : 'ghost')); };
   const prim = document.getElementById('prim'), hand = document.getElementById('hand');
   prim.value = prefs.get('prim', 'rifle'); hand.value = prefs.get('hand', 'right');
+  const xmS = document.getElementById('xrmode'), fh = document.getElementById('forceHands'); xmS.value = prefs.get('xrmode', 'auto'); fh.checked = prefs.get('forceHands', false); xmS.onchange = () => prefs.set('xrmode', xmS.value); fh.onchange = () => prefs.set('forceHands', fh.checked);
   prim.onchange = () => prefs.set('prim', prim.value); hand.onchange = () => prefs.set('hand', hand.value);
   const info = document.getElementById('roomInfo');
   info.textContent = prefs.get('room', null) ? 'Pièce enregistrée : il suffira de replacer le portail.' : 'Aucune pièce enregistrée : configuration au premier lancement.';
