@@ -93,6 +93,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
    <label class="note" for="xrmode">Mode casque</label>
    <select id="xrmode"><option value="auto">Automatique (réalité mixte si possible)</option><option value="ar">Réalité mixte</option><option value="vr">VR (pièce virtuelle)</option></select>
    <label class="note" style="display:flex;gap:10px;align-items:center;margin-top:10px"><input type="checkbox" id="forceHands" style="width:26px;min-height:26px;margin:0"> Forcer le suivi des mains (sans manettes)</label>
+   <label class="note" style="display:flex;gap:10px;align-items:center;margin-top:10px"><input type="checkbox" id="footCam" checked style="width:26px;min-height:26px;margin:0"> Suivi des pieds par la caméra (si le casque l'autorise)</label>
    <button class="btn ghost" id="bSetup">RECONFIGURER MA PIÈCE</button>
    <p class="note" id="roomInfo"></p></div>
  </div>
@@ -121,6 +122,6 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
 <div id="overlay"><div><h2 id="ovT">Chargement…</h2><p id="ovP" class="note"></p><button class="btn ghost" id="ovB" style="display:none">RETOUR</button></div></div>
 <div id="deskHelp">Clic = viser à la souris · ZQSD/WASD bouger · clic gauche tirer · R recharger · 1 arme suivante · C maintenu = viser la grenade, relâcher = lancer · X fumigène · G bouclier · F portail · Ctrl accroupi · Échap menu</div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script type="module" src="game.js?v=24"></script>
+<script type="module" src="game.js?v=25"></script>
 </body>
 </html>

@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v24';
+const VERSION = 'v25';
 const CHANGES = [
+  ['v25', 'Calibrage du corps (taille, bras, couleur des chaussures) · vrai suivi des pieds si le casque donne la caméra ou la profondeur · frapper la grenade du pied (foot !) · optimisations · meubles : lueur orange plus forte, petit trait vert = présent, rouge = retiré · anti-triche moins sévère'],
   ['v24', 'Ton propre bouclier est visible : couleur selon l\'énergie (bleu → rouge), clignote quand il est presque vide, flash quand il bloque une balle'],
   ['v23', 'Tuto dans une salle d\'entraînement à part, puis vraie partie · main sur la manette réglable (MAIN SUR MANETTE) · doigts qui bougent avec gâchette, grip, boutons et joystick'],
   ['v22', 'Bouton ← MENU : au poignet en casque (viser ou toucher + gâchette), en haut à gauche sur PC/téléphone, et dans les menus de la pièce'],
@@ -172,6 +173,7 @@ const World = {};
 
 // Matériaux : le côté "distant" n'est dessiné que dans l'ouverture du portail (stencil = 1)
 function remote(m, on = true) {
+  if (m._remote === on) return m; m._remote = on;
   m.stencilWrite = on; m.stencilRef = 1; m.stencilFunc = on ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
   m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp; m.needsUpdate = true; return m;
 }
@@ -262,7 +264,7 @@ function obstacleGeo(o) {
   if (o.shape === 'hex') return prismGeo(6, o.w / 2, o.h, Math.PI / 6);
   const g = new THREE.BoxGeometry(o.w, o.h, o.d); g.translate(0, o.h / 2, 0); return g;
 }
-function buildRoom(L, side, isLocal, arAvailable) {
+function buildRoom(L, side, isLocal, arAvailable, gone = []) {
   const g = new THREE.Group(), tint = side === 0 ? COL.a : COL.b, b = Geo.bounds(L.floor);
   const vis = !isLocal || !arAvailable || L.tuto; // en VR (sans passthrough) on dessine aussi sa propre pièce
   if (vis) {
@@ -277,16 +279,31 @@ function buildRoom(L, side, isLocal, arAvailable) {
   }
   for (const o of L.obs) {
     const geo = obstacleGeo(o); let m;
-    if (isLocal && arAvailable && !L.tuto) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: 0xff8a20, transparent: true, opacity: 0.28 }))); }
+    if (isLocal && arAvailable && !L.tuto) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; furnGlow(m, geo, o, 0xff8a20, 0x40ff80); }
     else if (L.stylized) {
       m = mesh(geo, o.shape === 'plat' ? M.dark() : M.metal(), g);
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: tint })); m.add(e);
     } else m = mesh(geo, M.holo(tint), g);
     m.position.set(o.x, 0, o.z); m.rotation.y = o.yaw;
   }
+  // meubles retirés (traversés ou en trop) : contour rouge, plus de masque → on voit à travers
+  if (isLocal) for (const o of gone) { const geo = obstacleGeo(o), m = new THREE.Group(); g.add(m); m.position.set(o.x, 0, o.z); m.rotation.y = o.yaw || 0; furnGlow(m, geo, o, 0xff3040, 0xff3040, true); }
   if (L.stylized) for (const [x, c] of [[b.x0 + b.w * 0.25, 0x33bbff], [b.x1 - b.w * 0.25, 0xff40cc]]) { const l = new THREE.PointLight(c, 6, 8); l.position.set(x, L.ceiling - 0.3, b.cz); g.add(l); }
   if (!isLocal) markRemote(g);
   return g;
+}
+
+// Lueur des meubles réels : arêtes orange bien visibles, voile orange léger, trait vert au sol (rouge si le meuble est retiré)
+function furnGlow(m, geo, o, edge, foot, gone = false) {
+  const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: edge, transparent: true, opacity: gone ? 0.55 : 0.85, depthWrite: false })); e.renderOrder = 3; m.add(e);
+  const veil = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: edge, transparent: true, opacity: gone ? 0.05 : 0.09, blending: THREE.AdditiveBlending, depthWrite: false })); veil.renderOrder = 3; m.add(veil);
+  // contour au sol (légèrement plus grand que le meuble)
+  const pts = o.pts ? o.pts.map(([x, z]) => { const dx = x - o.x, dz = z - o.z, c = Math.cos(-(o.yaw || 0)), s = Math.sin(-(o.yaw || 0)); return [dx * c + dz * s, -dx * s + dz * c]; })
+    : o.shape === 'col' ? [...Array(24)].map((_, i) => [Math.cos(i / 24 * 6.283) * o.w / 2, Math.sin(i / 24 * 6.283) * o.w / 2]) : [[-o.w / 2, -(o.d || o.w) / 2], [o.w / 2, -(o.d || o.w) / 2], [o.w / 2, (o.d || o.w) / 2], [-o.w / 2, (o.d || o.w) / 2]];
+  const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts.map(([x, z]) => V3(x * 1.04, 0.012, z * 1.04))), new THREE.LineBasicMaterial({ color: foot, transparent: true, opacity: 0.7, depthWrite: false }));
+  ring.renderOrder = 3; m.add(ring);
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), new THREE.MeshBasicMaterial({ color: foot, transparent: true, opacity: 0.9, depthWrite: false })); dot.position.y = o.h + 0.03; dot.renderOrder = 3; m.add(dot);
+  if (o.pts) dot.position.x = 0;
 }
 
 // ---------- Armes et équipements (modèles procéduraux, canon vers -Z comme les manettes WebXR)
@@ -902,8 +919,8 @@ const Host = {
     else if (m.t === 'zone') { if (m.portal && (G.phase === 'combat' || G.phase === 'prep')) { p.hp = 0; p.alive = false; this.endRound(1 - side, 'Portail traversé'); } else if (!m.portal && G.phase === 'combat') this.endRound(1 - side, 'Sortie de zone'); }
     else if (m.t === 'kick') {
       const g = G.grenades.find(x => x.id === m.id);
-      if (g && p.alive && g.p.y < 0.5 && Math.sign(g.p.z) === SIDE_SIGN(side) && Math.hypot(g.p.x - p.head.x, g.p.z - p.head.z) < 1.5 && !(g.kickT > now())) {
-        g.v.set(...m.v).clampLength(0, 14); g.p.y = Math.max(g.p.y, 0.08); g.kickT = now() + 0.3; g.fuse = Math.max(g.t + 1.6, Math.min(g.fuse, g.t + 2.5)); g.src = side;
+      if (g && p.alive && g.p.y < 0.7 && Math.sign(g.p.z) === SIDE_SIGN(side) && Math.hypot(g.p.x - p.head.x, g.p.z - p.head.z) < 1.5 && !(g.kickT > now())) {
+        g.v.set(...m.v).clampLength(0, 14); g.p.y = Math.max(g.p.y, 0.08); g.kickT = now() + 0.18; g.fuse = Math.max(g.t + 1.6, Math.min(g.fuse, g.t + 2.5)); g.src = side;
         emit({ t: 'kicked', p: g.p.toArray() });
       }
     }
@@ -1006,7 +1023,8 @@ const Client = {
   nades: new Map(), bars: new Map(), lastPhase: null,
   onEvent(ev) {
     switch (ev.t) {
-      case 'room': G.layouts[ev.side] = ev.L; if (ev.side === G.side) Zone.obs = ev.L.obs; Match.rebuildRooms(); break;
+      case 'room': { const B = Match.base || (Match.base = [null, null]); if (!B[ev.side] || ev.L.obs.length >= B[ev.side].length) B[ev.side] = ev.L.obs.slice(); }
+        G.layouts[ev.side] = ev.L; if (ev.side === G.side) Zone.obs = ev.L.obs; Match.rebuildRooms(); break;
       case 'shot': if (ev.s !== G.side && ev.k && ev.k.includes('shield') && Local.shMesh && Local.shieldUp) { Local.shMesh.hit = 1; Input.pulse('off', 0.6, 60); }
       if (ev.s !== G.side) { const W = WEAPONS[ev.w]; Audio.play(W.sfx, V3(...ev.o), 1); FX.shot(W, V3(...ev.o), ev.e.map(a => V3(...a)), ev.k); } break;
       case 'hurt': if (ev.s === G.side) { HUDX.damage(ev.d); Audio.play('hurt', null, 0.7); Input.pulse('main', 0.8, 120); Input.pulse('off', 0.8, 120); } else G.players[ev.s]?.avatar?.userData && (G.players[ev.s].flash = 1); break;
@@ -1050,11 +1068,11 @@ const Client = {
       for (const g of G.grenades) { seen.add(g.id); let n = this.nades.get(g.id); if (!n) { n = { obj: buildItem(g.type), p: g.p }; World.arena.add(n.obj); this.nades.set(g.id, n); } n.p = g.p; }
       for (const [id, n] of this.nades) if (!seen.has(id)) { World.arena.remove(n.obj); this.nades.delete(id); }
     }
-    for (const n of this.nades.values()) { n.obj.position.lerp(n.p, G.isHost ? 1 : 0.4); n.obj.rotation.x += dt * 8; markRemote(n.obj, (n.obj.position.z < 0 ? 0 : 1) !== G.side); }
+    for (const n of this.nades.values()) { n.obj.position.lerp(n.p, G.isHost ? 1 : 0.4); n.obj.rotation.x += dt * 8; const rs = (n.obj.position.z < 0 ? 0 : 1) !== G.side; if (n.rs !== rs) { n.rs = rs; markRemote(n.obj, rs); } }
     // Avatars adverses (interpolés)
     for (const p of G.players) {
       if (!p || p.side === G.side) continue;
-      if (p.target) { const tmp = newPlayer(p.side); applyPose(tmp, p.target); const k = 1 - Math.exp(-dt * 18); p.head.lerp(tmp.head, k); p.hq.slerp(tmp.hq, k); p.rh.lerp(tmp.rh, k); p.rq.slerp(tmp.rq, k); p.lh.lerp(tmp.lh, k); p.lq.slerp(tmp.lq, k); p.item = tmp.item; p.shieldUp = tmp.shieldUp; updateShieldPos(p); }
+      if (p.target) { const tmp = this.tmpP || (this.tmpP = newPlayer(p.side)); applyPose(tmp, p.target); const k = 1 - Math.exp(-dt * 18); p.head.lerp(tmp.head, k); p.hq.slerp(tmp.hq, k); p.rh.lerp(tmp.rh, k); p.rq.slerp(tmp.rq, k); p.lh.lerp(tmp.lh, k); p.lq.slerp(tmp.lq, k); p.item = tmp.item; p.shieldUp = tmp.shieldUp; updateShieldPos(p); }
       if (!p.avatar) { p.avatar = buildAvatar(p.side, p.isBot); World.arena.add(p.avatar); }
       const u = p.avatar.userData; p.avatar.visible = p.alive;
       u.head.position.copy(p.head); u.head.quaternion.copy(p.hq);
@@ -1254,13 +1272,13 @@ const Zone = {
     if (G.phase !== 'combat') this.outT = 0;
     if (G.desktop) return;
     // Anti-triche : un "meuble" que le corps traverse n'existe pas → il est retiré pour les deux joueurs
-    const torso = V3(h.x, h.y - 0.45, h.z);
+    const torso = V3(h.x, h.y - 0.75, h.z); // bassin
     for (const o of this.obs) {
       if (o.removed) continue;
       const X = torso.x - o.x, Z = torso.z - o.z, c = Math.cos(o.yaw), sn = Math.sin(o.yaw), lx = X * c - Z * sn, lz = X * sn + Z * c;
-      const inside = h.y < o.h + 0.35 && (o.pts ? Geo.sdist([torso.x, torso.z], o.pts) > 0.12 : o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.12 : Math.abs(lx) < o.w / 2 - 0.12 && Math.abs(lz) < (o.d || o.w) / 2 - 0.12);
+      const inside = torso.y < o.h - 0.1 && o.h > 0.3 && (o.pts ? Geo.sdist([torso.x, torso.z], o.pts) > 0.18 : o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.18 : Math.abs(lx) < o.w / 2 - 0.18 && Math.abs(lz) < (o.d || o.w) / 2 - 0.18);
       const t = inside ? (this.ghostT.get(o) || 0) + dt : 0; this.ghostT.set(o, t);
-      if (t > 1.5) { o.removed = true; Net.act({ t: 'ghost', x: o.x, z: o.z }); HUDX.msg('MEUBLE FANTÔME', 'Traversé : retiré jusqu\'à la prochaine manche', 3, '#ffc23d'); }
+      if (t > 2.0) { o.removed = true; Net.act({ t: 'ghost', x: o.x, z: o.z }); HUDX.msg('MEUBLE FANTÔME', 'Traversé : retiré jusqu\'à la prochaine manche', 3, '#ffc23d'); }
     }
   },
 };
@@ -1348,15 +1366,17 @@ const HUDX = {
     // contenu (redessiné 5×/s)
     if ((this.t = (this.t || 0) - dt) > 0) return; this.t = 0.2;
     const B = this.banner, rem = Math.ceil(Math.max(0, G.phaseEnd - now())), mm = String(Math.floor(rem / 60)).padStart(2, '0'), ss = String(rem % 60).padStart(2, '0');
-    const open = G.portalOpen && G.phase === 'combat';
+    const open = G.portalOpen && G.phase === 'combat', bk = [rem, open, G.scores.join(), G.round, G.phase, G.phase === 'setup' ? this.diag : ''].join('|');
+    if (bk !== this.bk) { this.bk = bk;
     B.frame(open ? '#ff4455' : '#3fe0ff');
     B.text(String(G.scores[G.side]), 0.1, 0.5, 64, G.side === 0 ? '#3fe0ff' : '#ff3d9a'); B.text(String(G.scores[1 - G.side]), 0.9, 0.5, 64, G.side === 0 ? '#ff3d9a' : '#3fe0ff');
     B.text('MANCHE ' + Math.max(1, G.round), 0.5, 0.22, 24, '#8ea6c0', 'center', 500); B.text(`${mm}:${ss}`, 0.5, 0.52, 52);
     const label = { setup: 'CONFIGURATION DE LA PIÈCE', wait: G.mode !== 'create' && G.mode !== 'join' && G.mode !== 'public' ? 'GÉNÉRATION DE L\'ARÈNE' : 'EN ATTENTE DE L\'ADVERSAIRE' + (Net.code && !Net.code.startsWith('PUB') ? ' · CODE ' + Net.code : ''), prep: 'PRÉPARATION · PORTAIL FERMÉ', combat: open ? 'COMBAT · PORTAIL OUVERT' : 'PORTAIL FERMÉ · RÉORGANISEZ-VOUS', end: 'FIN DE MANCHE', over: 'FIN DE PARTIE' }[G.phase] || '';
-    B.text(G.phase === 'setup' && this.diag ? this.diag.slice(0, 60) : label, 0.5, 0.83, G.phase === 'setup' ? 17 : 22, '#ffc23d', 'center', 600); B.text(VERSION, 0.97, 0.12, 18, '#8ea6c0', 'right', 600); B.commit();
+    B.text(G.phase === 'setup' && this.diag ? this.diag.slice(0, 60) : label, 0.5, 0.83, G.phase === 'setup' ? 17 : 22, '#ffc23d', 'center', 600); B.text(VERSION, 0.97, 0.12, 18, '#8ea6c0', 'right', 600); B.commit(); }
     if (!G.desktop && (this.diagT = (this.diagT || 0) - 0.2) <= 0) { this.diagT = 2; this.diag = Input.describe(); }
-    if (me) {
-      const P = this.wrist; P.frame(Zone.warn > 0.3 ? '#ff4455' : '#3fe0ff');
+    const wk = me ? [me.hp | 0, me.shield | 0, Local.ammoText(), me.frag, me.smoke, me.med, me.bar, Zone.warn > 0.3, G.phase, G.sealUsed[G.side]].join('|') : '';
+    if (me && wk !== this.wk) {
+      this.wk = wk; const P = this.wrist; P.frame(Zone.warn > 0.3 ? '#ff4455' : '#3fe0ff');
       P.text('VIE', 0.06, 0.16, 20, '#8ea6c0', 'left', 600); P.bar(0.2, 0.09, 0.74, 0.13, me.hp / MAXHP, '#50ffa0');
       P.text('BOUCL.', 0.06, 0.36, 18, '#8ea6c0', 'left', 600); P.bar(0.2, 0.31, 0.74, 0.08, me.shield / 100, '#50b0ff');
       P.text(Local.ammoText() || '', 0.5, 0.55, 24); P.text(`G ${me.frag}  F ${me.smoke}  S ${me.med}  B ${me.bar}`, 0.5, 0.72, 20, '#8ea6c0', 'center', 500);
@@ -1410,7 +1430,7 @@ function sanitizeObstacles(obs, floor) {
   for (const o of obs) {
     if (o.pts && (o.w > 3.6 || o.d > 3.6 || o.pts.length > 40)) continue;
     const w = o.pts ? o.w : clamp(o.w, 0.1, 2.6), d = o.pts ? o.d : clamp(o.d || o.w, 0.1, 2.6), h = clamp(o.h, 0.1, 2.2), a = w * d * (o.pts ? 0.75 : 1);
-    if (out.length >= 14 || used + a > area * 0.4) continue;
+    if (out.length >= 24 || used + a > area * 0.55) continue;
     used += a; out.push({ ...o, w, d, h });
   }
   return out;
@@ -1438,6 +1458,7 @@ const Setup = {
       { label: 'DIAGNOSTIC MAINS', cb: () => HUDX.toggleDiag(), color: '#ffc23d' },
       { label: 'RÉGLER LES MAINS', cb: () => this.calMenu(), color: '#ffc23d' },
       { label: 'MAIN SUR MANETTE', cb: () => this.padMenu(), color: '#ffc23d' },
+      { label: 'CALIBRER LE CORPS', cb: () => BodyCal.start(() => this.floorMenu()), color: '#ffc23d' },
       { label: '← MENU PRINCIPAL', cb: quitToMenu, color: '#8ea6c0' },
     ]);
   },
@@ -1490,7 +1511,8 @@ const Setup = {
       b('DIAGNOSTIC MAINS', () => HUDX.toggleDiag(), '#ffc23d'),
       b('RÉGLER LES MAINS', () => this.calMenu(), '#ffc23d'),
       b('MAIN SUR MANETTE', () => this.padMenu(), '#ffc23d'),
-      b('CORPS : ' + (Body.on ? 'OUI' : 'NON'), () => { Body.on = !Body.on; prefs.set('body', Body.on); this.mainMenu(); }),
+      b('CALIBRER LE CORPS', () => BodyCal.start(() => this.mainMenu()), '#ffc23d'),
+      b('CORPS : ' + (Body.on ? 'OUI' : 'NON') + ' · PIEDS : ' + Legs.src.toUpperCase(), () => { Body.on = !Body.on; prefs.set('body', Body.on); this.mainMenu(); }),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
       b('DÉPLACER TOUT', () => { this.tool = 'moveAll'; this.say('Maintenez la gâchette : tous les meubles et la zone suivent le laser · joystick = tourner l\'ensemble · relâchez pour poser.'); }, '#50b0ff'),
       b('ENREGISTRER', () => { if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; } prefs.set('room', toRelative(this.local)); Audio.play('place'); this.say('Pièce enregistrée : elle sera reprise au prochain lancement.'); }, '#50ffa0'),
@@ -1725,7 +1747,8 @@ const Setup = {
   },
   validate() {
     if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; }
-    const before = this.local.obs.length; this.local.obs = sanitizeObstacles(this.local.obs, this.local.floor);
+    const before = this.local.obs.length, orig = this.local.obs.slice(); this.local.obs = sanitizeObstacles(this.local.obs, this.local.floor);
+    Match.dropped = orig.filter(o => !this.local.obs.some(q => Math.abs(q.x - o.x) < 1e-6 && Math.abs(q.z - o.z) < 1e-6));
     prefs.set('room', toRelative(this.local));
     this.active = false; World.scene.remove(this.group, this.laser, this.ghost, this.floorMesh); HUDX.closeMenu(); this.clearScanPreview();
     HUDX.msg('CONNEXION…', (before > this.local.obs.length ? 'Trop de meubles : ' + (before - this.local.obs.length) + ' retirés (anti-triche). ' : '') + (G.mode === 'solo' || G.mode === 'tuto' ? '' : 'Mise en relation…'), 4, '#ffc23d');
@@ -1741,6 +1764,7 @@ const Match = {
     const T = portalTransform(local.portal, G.side);
     World.arena.rotation.y = -T.theta; World.arena.position.set(T.px, World.floorY, T.pz); World.arena.updateMatrixWorld(true);
     const mine = mineOverride || layoutToArena(local, G.side); Zone.setup(mine, G.side);
+    this.droppedA = this.dropped && this.dropped.length && !mineOverride ? layoutToArena({ ...local, obs: this.dropped }, G.side).obs : []; this.base = [null, null];
     this.portal = buildPortal(G.side, G.side === 0 ? COL.a : COL.b); World.arena.add(this.portal);
     G.players[G.side] = G.players[G.side] || newPlayer(G.side);
     G.players[G.side].item = Local.cur;
@@ -1767,7 +1791,8 @@ const Match = {
     for (let s = 0; s < 2; s++) {
       if (this.rooms[s]?.L === G.layouts[s]) continue;
       if (this.rooms[s]) World.arena.remove(this.rooms[s].g);
-      this.rooms[s] = G.layouts[s] ? { L: G.layouts[s], g: buildRoom(G.layouts[s], s, s === G.side, G.ar) } : null;
+      const L = G.layouts[s], gone = L && s === G.side ? [...(this.base?.[s] || []).filter(o => !L.obs.some(q => Math.hypot(q.x - o.x, q.z - o.z) < 0.05)), ...(this.droppedA || [])] : [];
+      this.rooms[s] = L ? { L, g: buildRoom(L, s, s === G.side, G.ar, gone) } : null;
       if (this.rooms[s]) World.arena.add(this.rooms[s].g);
     }
     Phys.rebuild();
@@ -1822,6 +1847,8 @@ const Tuto = {
       hands: 'Pose les manettes et montre tes mains devant le casque. Pince pouce + index en visant un bouton pour cliquer.',
       desk: 'Souris pour viser (cliquez dans la fenêtre), ZQSD/WASD pour bouger.', mobile: 'Joystick à gauche pour bouger, glisse à droite pour viser.',
       check: T => T.part === 'pads' ? Input.usingPads : T.part === 'hands' ? !!Input.state?.main?.isHand : true },
+    { id: 'cal', title: 'CALIBRAGE DU CORPS', xr: true, need: 1,
+      all: 'Suis les consignes : tiens-toi droit, montre tes bras sous tous les angles, puis regarde tes pieds. Le jeu mesure ta taille, tes bras et la couleur de tes chaussures pour suivre tes pieds.' },
     { id: 'fire', title: 'TIRER (3 fois)', need: 3,
       pads: 'Gâchette de la main de tir. Vise l\'adversaire à travers le portail.', hands: 'Pince pouce + index de la main de tir.',
       desk: 'Clic gauche.', mobile: 'Bouton TIR.' },
@@ -1841,7 +1868,7 @@ const Tuto = {
       pads: 'Maintiens Y / B de la main libre, relâche pour lancer.', hands: 'Maintiens la pince pouce + auriculaire de la main libre, relâche.',
       desk: 'Maintiens X, relâche.', mobile: 'Maintiens FUMIGÈNE, relâche.' },
     { id: 'kicks', title: 'COUP DE PIED', need: 1, kick: true,
-      pads: 'Une grenade (inoffensive ici) est au sol devant toi. Avance d\'un pas vers elle : ton pied la renvoie vers l\'adversaire.', hands: 'Même chose sans manettes : avance d\'un pas sur la grenade.',
+      pads: 'Une grenade (inoffensive ici) est au sol devant toi. Frappe-la avec ton pied (si tes pieds sont suivis), ou avance d\'un pas dessus : elle part vers l\'adversaire.', hands: 'Même chose sans manettes : frappe-la du pied ou avance d\'un pas dessus.',
       desk: 'Approche-toi de la grenade et appuie sur V.', mobile: 'Approche-toi de la grenade et appuie sur PIED.' },
     { id: 'med', title: 'SOIN', need: 1, hurt: true,
       pads: 'Change d\'arme (A / X) jusqu\'au KIT DE SOIN, approche-le de ta tête, gâchette.', hands: 'Pince annulaire (main de tir) jusqu\'au KIT DE SOIN, approche-le de ta tête, pince index.',
@@ -1878,6 +1905,7 @@ const Tuto = {
     const st = this.step; this.base = { ...Local.stats }; this.t0 = now(); this.ok = 0; this.key = '';
     if (st.hurt && G.players[G.side]) G.players[G.side].hp = 55;
     if (st.kick) this.spawnBall();
+    if (st.id === 'cal') { if (G.desktop || this.part > 0) { this.skipNow = true; return; } this.calDone = 0; setTimeout(() => BodyCal.start(() => { this.calDone = 1; }), 300); }
   },
   spawnBall() {
     const me = G.players[G.side]; if (!me) return;
@@ -1890,7 +1918,7 @@ const Tuto = {
     this.ballAt = now();
   },
   progress() {
-    const st = this.step; if (st.auto) return clamp((now() - this.t0) / st.auto, 0, 1) * (st.check ? (st.check(this) ? 1 : 0.5) : 1);
+    const st = this.step; if (st.id === 'cal') return this.calDone || 0; if (st.auto) return clamp((now() - this.t0) / st.auto, 0, 1) * (st.check ? (st.check(this) ? 1 : 0.5) : 1);
     return clamp((Local.stats[st.id] - this.base[st.id]) / st.need, 0, 1);
   },
   next(skipPart) {
@@ -1910,6 +1938,7 @@ const Tuto = {
   text() { const st = this.step; return st.all || st[this.mode] || ''; },
   update(dt) {
     this.block = false; if (!this.on) return;
+    if (this.skipNow) { this.skipNow = false; this.next(); return; }
     const st = this.step, pr = this.progress();
     if (pr >= 1) { this.ok = this.ok || now(); if (now() - this.ok > 0.8) { Audio.play('place'); Input.pulse('main', 0.5, 60); this.next(); return; } }
     if (st.kick && !G.grenades.some(g => g.tuto) && now() - this.ballAt > 2.5 && pr < 1) this.spawnBall();
@@ -1961,6 +1990,136 @@ const Tuto = {
   },
 };
 
+// ============================================================ VRAI SUIVI DES PIEDS
+// Sources possibles, selon ce que le navigateur du casque accepte de donner :
+//  1) suivi du corps du navigateur (Meta) · 2) capteur de profondeur (pieds = points bas qui bougent près de toi)
+//  3) caméra couleur (la couleur de tes chaussures, apprise au calibrage) · sinon : pieds estimés.
+const Legs = {
+  src: 'estimé', camOk: false, camErr: '', video: null, cv: null, cx: null, n: 0,
+  model: prefs.get('footColor', null), foot: [{ p: V3(), t: 0, conf: 0 }, { p: V3(), t: 0, conf: 0 }],
+  async initCamera() {
+    if (!IS_HEADSET || !navigator.mediaDevices?.getUserMedia) { this.camErr = 'non disponible'; return; }
+    try {
+      const st = await Promise.race([navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 320 }, height: { ideal: 240 } }, audio: false }), new Promise((_, r) => setTimeout(() => r(new Error('délai dépassé')), 6000))]);
+      const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = st; await v.play();
+      this.video = v; this.cv = document.createElement('canvas'); this.cv.width = 96; this.cv.height = 72; this.cx = this.cv.getContext('2d', { willReadFrequently: true }); this.camOk = true;
+    } catch (e) { this.camErr = (e && (e.name || e.message)) || 'refusée'; }
+  },
+  fresh(i) { const f = this.foot[i]; return now() - f.t < 0.3 && f.conf > 0.5; },
+  // image caméra → pixels YCbCr (96×72)
+  grab() { const W = 96, H = 72; this.cx.drawImage(this.video, 0, 0, W, H); const d = this.cx.getImageData(0, 0, W, H).data, out = this.px || (this.px = new Float32Array(W * H * 3)); for (let i = 0, j = 0; i < d.length; i += 4, j += 3) { const r = d[i], g = d[i + 1], b = d[i + 2]; out[j] = 0.299 * r + 0.587 * g + 0.114 * b; out[j + 1] = 128 - 0.169 * r - 0.331 * g + 0.5 * b; out[j + 2] = 128 + 0.5 * r - 0.419 * g - 0.081 * b; } return out; },
+  // calibrage : centre de l'image = chaussure, couronne autour = sol
+  sample() {
+    if (!this.camOk) return null; const px = this.grab(), W = 96, H = 72, f = [0, 0, 0, 0, 0, 0, 0], b = [0, 0, 0, 0];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const k = (y * W + x) * 3, dx = (x - W / 2) / W, dy = (y - H / 2) / H, r = Math.hypot(dx, dy);
+      if (r < 0.07) { f[0] += px[k]; f[1] += px[k + 1]; f[2] += px[k + 2]; f[3] += px[k] ** 2; f[4] += px[k + 1] ** 2; f[5] += px[k + 2] ** 2; f[6]++; }
+      else if (r > 0.18 && r < 0.3) { b[0] += px[k]; b[1] += px[k + 1]; b[2] += px[k + 2]; b[3]++; } }
+    const n = f[6] || 1, m = [f[0] / n, f[1] / n, f[2] / n], sd = [0, 1, 2].map(i => Math.sqrt(Math.max(0, f[3 + i] / n - m[i] ** 2)));
+    return { m, sd, bg: [b[0] / b[3], b[1] / b[3], b[2] / b[3]] };
+  },
+  setModel(samples) {
+    if (!samples.length) return; const avg = k => [0, 1, 2].map(i => samples.reduce((s, o) => s + o[k][i], 0) / samples.length);
+    this.model = { m: avg('m'), sd: avg('sd'), bg: avg('bg') }; prefs.set('footColor', this.model);
+  },
+  update(frame, pelvisG, right, fwd) {
+    const fy = World.floorY; let pts = null;
+    // capteur de profondeur (accès processeur)
+    const s = World.renderer.xr.getSession(), ref = World.renderer.xr.getReferenceSpace();
+    if (frame && s && ref && s.depthUsage === 'cpu-optimized' && frame.getDepthInformation && (this.n++ & 1) === 0) {
+      try {
+        const pose = frame.getViewerPose(ref), view = pose && pose.views[0], di = view && frame.getDepthInformation(view);
+        if (di) {
+          pts = []; const inv = new THREE.Matrix4().fromArray(view.projectionMatrix).invert(), vm = new THREE.Matrix4().fromArray(view.transform.matrix), v = V3();
+          for (let gy = 10; gy < 36; gy++) for (let gx = 0; gx < 48; gx++) {
+            const u = (gx + 0.5) / 48, w = (gy + 0.5) / 36, d = di.getDepthInMeters(u, w); if (!(d > 0.15 && d < 2.2)) continue;
+            v.set(u * 2 - 1, 1 - w * 2, -1).applyMatrix4(inv); v.multiplyScalar(d / -v.z).applyMatrix4(vm);
+            const hgt = v.y - fy; if (hgt > 0.03 && hgt < 0.5) pts.push(v.clone());
+          }
+          this.src = 'capteur de profondeur';
+        }
+      } catch (e) { this.err = String(e); }
+    }
+    // caméra couleur (une image sur trois)
+    if (!pts && this.camOk && this.model && (this.n++ % 3) === 0) {
+      const px = this.grab(), W = 96, H = 72, M = this.model, tc = [Math.max(18, M.sd[0] * 2.5), Math.max(7, M.sd[1] * 2.5), Math.max(7, M.sd[2] * 2.5)];
+      const hf = Math.tan(0.62), vf = hf * H / W, d = V3(), q = World.headQ, o = World.head; pts = [];
+      for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) {
+        const k = (y * W + x) * 3, e0 = Math.abs(px[k] - M.m[0]) / tc[0], e1 = Math.abs(px[k + 1] - M.m[1]) / tc[1], e2 = Math.abs(px[k + 2] - M.m[2]) / tc[2];
+        if (e0 > 1 || e1 > 1 || e2 > 1) continue;
+        const db = Math.hypot(px[k + 1] - M.bg[1], px[k + 2] - M.bg[2]), df = Math.hypot(px[k + 1] - M.m[1], px[k + 2] - M.m[2]); if (df > db * 0.7) continue; // plus proche du sol que de la chaussure
+        d.set(((x + 0.5) / W - 0.5) * 2 * hf, -((y + 0.5) / H - 0.5) * 2 * vf, -1).applyQuaternion(q); if (d.y > -0.15) continue;
+        const t = (fy + 0.05 - o.y) / d.y; pts.push(o.clone().addScaledVector(d, t));
+      }
+      this.src = 'caméra (couleur)';
+    }
+    if (!pts) { if (now() - Math.max(this.foot[0].t, this.foot[1].t) > 1) this.src = frame && frame.body ? 'suivi du corps' : 'estimé'; return; }
+    // points proches du joueur, hors meubles, répartis gauche / droite
+    const inv = World.arena.matrixWorld.clone().invert(), side = [[], []];
+    for (const p of pts) {
+      const rx = p.x - pelvisG.x, rz = p.z - pelvisG.z; if (rx * rx + rz * rz > 0.85 * 0.85) continue;
+      if (Match.started) { const a = p.clone().applyMatrix4(inv); if (Phys.boxes.some(b => { if (b.kind === 'wall') return false; const [lx, ly, lz] = Phys.toLocal(b, a.x, a.y, a.z); return Math.abs(lx) < b.hx + 0.05 && Math.abs(ly) < b.hy + 0.05 && Math.abs(lz) < b.hz + 0.05; })) continue; }
+      side[rx * right.x + rz * right.z < 0 ? 0 : 1].push(p);
+    }
+    this.dbg = [pts.length, side[0].length, side[1].length];
+    side.forEach((L, i) => {
+      if (L.length < 2) { this.foot[i].conf *= 0.7; return; }
+      L.sort((a, b) => a.y - b.y); const low = L.slice(0, Math.max(3, Math.ceil(L.length * 0.4))), c = V3(); low.forEach(p => c.add(p)); c.divideScalar(low.length);
+      // le bout du pied : le point bas le plus en avant
+      let tip = low[0]; for (const p of low) if ((p.x - c.x) * fwd.x + (p.z - c.z) * fwd.z > (tip.x - c.x) * fwd.x + (tip.z - c.z) * fwd.z) tip = p;
+      const f = this.foot[i], np = c.lerp(tip, 0.5); np.y = fy; f.p.lerp(np, now() - f.t > 0.3 ? 1 : 0.6); f.t = now(); f.conf = Math.min(1, L.length / 4);
+    });
+  },
+};
+
+// ============================================================ CALIBRAGE DU CORPS (taille, longueur des bras, couleur des chaussures)
+const BodyCal = {
+  on: false, k: 0, done: null, t0: 0, acc: null, samples: [],
+  cal: prefs.get('bodyCal', null),
+  steps: [
+    { id: 'stand', sec: 3, title: 'TIENS-TOI DROIT', txt: 'Debout, regarde droit devant toi…' },
+    { id: 'arm1', sec: 6, title: 'BRAS DROIT', txt: 'Tends le bras droit et bouge-le partout : devant, sur le côté, en haut, en bas. Regarde-le sous tous les angles.' },
+    { id: 'arm0', sec: 6, title: 'BRAS GAUCHE', txt: 'Pareil avec le bras gauche : tends-le dans toutes les directions et regarde-le.' },
+    { id: 'foot1', sec: 4, title: 'PIED DROIT', txt: 'Regarde ton pied droit et place-le dans le cercle orange. Bouge-le un peu.' },
+    { id: 'foot0', sec: 4, title: 'PIED GAUCHE', txt: 'Pareil avec le pied gauche, dans le cercle.' },
+  ],
+  start(done) {
+    this.on = true; this.k = 0; this.done = done; this.samples = []; this.res = { H0: 0, arm: [0, 0] }; this.enter();
+    if (!this.ring) { this.ring = new THREE.Mesh(new THREE.RingGeometry(0.035, 0.05, 32), new THREE.MeshBasicMaterial({ color: 0xffa040, depthTest: false, transparent: true })); this.ring.renderOrder = 70; World.scene.add(this.ring); }
+  },
+  enter() {
+    const st = this.steps[this.k]; this.t0 = now(); this.acc = 0;
+    HUDX.openMenu('CALIBRAGE ' + (this.k + 1) + '/' + this.steps.length + ' · ' + st.title, st.txt, [
+      { label: 'PASSER', cb: () => this.next() }, { label: 'RECOMMENCER', cb: () => this.enter() }, { label: 'TERMINER', cb: () => this.end(), color: '#50ffa0' }], true);
+  },
+  next() { this.k++; if (this.k >= this.steps.length) this.end(); else this.enter(); },
+  end() {
+    this.on = false; if (this.ring) this.ring.visible = false;
+    const c = this.cal || {}; if (this.res.H0 > 1.2) c.H0 = this.res.H0; for (const i of [0, 1]) if (this.res.arm[i] > 0.45) (c.arm = c.arm || [0, 0])[i] = Math.min(0.85, this.res.arm[i]);
+    if (c.arm && (!c.arm[0] || !c.arm[1])) c.arm = c.arm.map(v => v || c.arm[0] || c.arm[1]);
+    this.cal = c; prefs.set('bodyCal', c); if (this.samples.length) Legs.setModel(this.samples);
+    HUDX.closeMenu(); Audio.play('place'); const d = this.done; this.done = null; d && d();
+  },
+  update(dt) {
+    if (!this.on) return; const st = this.steps[this.k], t = now() - this.t0;
+    const e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ'); this.ring.visible = st.id.startsWith('foot') && !G.desktop;
+    if (this.ring.visible) { this.ring.position.copy(World.head).add(V3(0, 0, -0.6).applyQuaternion(World.headQ)); this.ring.quaternion.copy(World.headQ); }
+    let ok = true, info = '';
+    if (st.id === 'stand') this.res.H0 = Math.max(this.res.H0, World.head.y - World.floorY);
+    else if (st.id.startsWith('arm')) {
+      const i = +st.id[3], a = Body.arm(i), sh = Body.shW?.[i]; ok = !!(a && sh);
+      if (ok) this.res.arm[i] = Math.max(this.res.arm[i], a.wrist.distanceTo(sh)); info = ok ? ` · longueur mesurée : ${Math.round(this.res.arm[i] * 100)} cm` : ' · main ou manette non suivie';
+    } else {
+      const down = e.x < -0.6; ok = down;
+      if (!Legs.camOk && !(World.renderer.xr.getSession()?.depthUsage === 'cpu-optimized')) { info = ' · le navigateur ne donne ni la caméra ni la profondeur : jambes estimées (PASSER)'; ok = false; }
+      else if (down && Legs.camOk && (this.n = (this.n || 0) + 1) % 6 === 0) { const s = Legs.sample(); if (s) this.samples.push(s); info = ` · couleur relevée (${this.samples.length})`; }
+      else if (!down) info = ' · baisse la tête vers ton pied';
+    }
+    if (ok) this.acc += dt;
+    if ((this.ui = (this.ui || 0) - dt) <= 0) { this.ui = 0.25; HUDX.menuSub = st.txt + info + `  [${Math.round(clamp(this.acc / st.sec, 0, 1) * 100)} %]`; HUDX.drawMenu(); }
+    if (this.acc >= st.sec) { Audio.play('click'); Input.pulse('main', 0.4, 40); this.next(); }
+  },
+};
+
 // ============================================================ CORPS ENTIER (bras, jambes, pieds)
 // Meta : vraies articulations si le navigateur expose le suivi du corps (« body-tracking »).
 // Sinon : corps estimé à partir de la tête et des mains (bras par cinématique inverse, jambes et pieds posés au sol).
@@ -2008,8 +2167,9 @@ const Body = {
     this.real = false;
     const head = World.head.clone(), hq = World.headQ, H = head.y - fy;
     // taille debout : maximum glissant de la hauteur de tête
-    this.H0 = Math.max(1.2, this.H0 ? (H > this.H0 ? lerp(this.H0, H, 0.2) : this.H0 - dt * 0.002) : Math.max(H, 1.55));
-    const H0 = this.H0, torso = H0 * 0.29, leg = H0 * 0.47, up1 = H0 * 0.175, fore = H0 * 0.16;
+    const C = BodyCal.cal;
+    this.H0 = C && C.H0 ? C.H0 : Math.max(1.2, this.H0 ? (H > this.H0 ? lerp(this.H0, H, 0.2) : this.H0 - dt * 0.002) : Math.max(H, 1.55));
+    const H0 = this.H0, torso = H0 * 0.29, leg = H0 * 0.47, armL = i => (C && C.arm && C.arm[i]) || H0 * 0.335;
     // orientation du corps : suit la tête avec une zone morte (on peut tourner la tête sans tourner le buste) + direction des mains
     const e = new THREE.Euler().setFromQuaternion(hq, 'YXZ'); let target = e.y;
     const A = [this.arm(0), this.arm(1)];
@@ -2023,11 +2183,12 @@ const Body = {
     // cou : sous et derrière les yeux (suit l'inclinaison de la tête)
     const neck = head.clone().add(V3(0, -0.11, 0.09).applyQuaternion(hq));
     // bassin : sous le cou ; en se penchant il recule, en s'accroupissant il descend
-    const lean = clamp((-e.x - 0.5) * 0.3, 0, 0.25); // regard très bas = buste penché : le bassin recule
+    const lean = clamp((-e.x - 0.5) * 0.3, 0, 0.25) * clamp((this.H0 - H) / 0.25, 0, 1); // penché en avant (tête plus basse + regard bas) : le bassin recule
     const pelvis = neck.clone().add(V3(0, -torso, 0)).addScaledVector(fwd, -lean);
     pelvis.y = Math.min(pelvis.y, fy + leg * 0.98);
     const crouch = clamp((fy + leg * 0.98 - (neck.y - torso)) / (leg * 0.6), 0, 1);
-    const chest = neck.clone().lerp(pelvis, 0.18), sh = [-1, 1].map(s => chest.clone().addScaledVector(right, s * 0.19));
+    const chest = neck.clone().lerp(pelvis, 0.18), sh = [-1, 1].map(s => chest.clone().addScaledVector(right, s * 0.19)); this.shW = sh;
+    try { Legs.update(frame, V3(pelvis.x, fy, pelvis.z), right, fwd); } catch (e) { Legs.err = String(e); }
     const hips = [-1, 1].map(s => pelvis.clone().addScaledVector(right, s * 0.1));
     // pieds : posés au sol, un pas à la fois, avec anticipation du déplacement
     const vel = this.lastHead ? head.clone().sub(this.lastHead).divideScalar(Math.max(dt, 1e-3)) : V3(); vel.y = 0; if (vel.length() > 3) vel.setLength(3);
@@ -2037,20 +2198,21 @@ const Body = {
     const stepping = this.feet.some(f => f.t < 1);
     if (!stepping) {
       let best = -1, bd = 0;
-      this.feet.forEach((f, i) => { const d = Math.hypot(f.p.x - stance(i).x, f.p.z - stance(i).z) + Math.abs(Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw))) * 0.35; if (d > bd) { bd = d; best = i; } });
+      this.feet.forEach((f, i) => { if (Legs.fresh(i)) return; const d = Math.hypot(f.p.x - stance(i).x, f.p.z - stance(i).z) + Math.abs(Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw))) * 0.35; if (d > bd) { bd = d; best = i; } });
       if (best >= 0 && bd > (this.vs.length() > 0.25 ? 0.1 : 0.17)) { const f = this.feet[best]; f.from.copy(f.p); f.to.copy(stance(best)); f.t = 0; f.dur = clamp(0.32 - this.vs.length() * 0.08, 0.18, 0.32); }
     }
     this.feet.forEach((f, i) => {
       f.prev.copy(f.p);
-      if (f.t < 1) { f.t = Math.min(1, f.t + dt / f.dur); const s = f.t * f.t * (3 - 2 * f.t); f.p.lerpVectors(f.from, f.to, s); f.p.y = fy + Math.sin(Math.PI * f.t) * 0.09; f.yaw += Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw)) * 0.3; }
+      if (Legs.fresh(i)) { const T = Legs.foot[i].p; f.p.lerp(T, 1 - Math.exp(-dt * 25)); f.t = 1; const mv = V3(T.x - f.prev.x, 0, T.z - f.prev.z); if (mv.length() > 0.004) f.yaw = lerp(f.yaw, Math.atan2(-mv.x, -mv.z), 0.05); f.yaw += Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw)) * 0.05; }
+      else if (f.t < 1) { f.t = Math.min(1, f.t + dt / f.dur); const s = f.t * f.t * (3 - 2 * f.t); f.p.lerpVectors(f.from, f.to, s); f.p.y = fy + Math.sin(Math.PI * f.t) * 0.09; f.yaw += Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw)) * 0.3; }
       else f.p.y = fy;
       f.v.copy(f.p).sub(f.prev).divideScalar(Math.max(dt, 1e-3));
-      this.feetW[i] = { p: f.p.clone(), v: f.v.clone() };
+      this.feetW[i] = { p: f.p.clone(), v: f.v.clone(), tracked: Legs.fresh(i) };
     });
     if (!this.on) { this.hide(); return; }
     add(head, 0.03); add(neck, 0.02); add(chest, 0.02); add(pelvis, 0.025); seg(head, neck); seg(neck, chest); seg(chest, pelvis);
     for (let i = 0; i < 2; i++) {
-      const s = i ? 1 : -1, a = A[i];
+      const s = i ? 1 : -1, a = A[i]; const up1 = armL(i) * 0.52, fore = armL(i) * 0.48;
       // bras : le coude est placé dans le prolongement de l'avant-bras (orientation du poignet ou de la manette)
       let wrist, elbow;
       if (a) {
@@ -2096,19 +2258,27 @@ const Kick = {
     const me = G.players[G.side]; if (!me || !me.alive) return;
     const feet = Body.feetW || [], key = G.desktop && (Input.desk.keys.KeyV || Input.desk.kick);
     if (Input.desk.kick) Input.desk.kick = false;
-    const list = [...Client.nades].sort((a, b) => a[1].obj.position.distanceToSquared(toArena(World.head)) - b[1].obj.position.distanceToSquared(toArena(World.head)));
+    const inv = World.arena.matrixWorld.clone().invert(), hd = toArena(World.head);
+    const F = feet.filter(Boolean).map(f => { const p = f.p.clone().applyMatrix4(inv), v = f.v.lengthSq() ? f.v.clone().transformDirection(inv).multiplyScalar(f.v.length()) : V3(); return { p, v, tracked: f.tracked }; });
+    const list = [...Client.nades].sort((a, b) => a[1].obj.position.distanceToSquared(hd) - b[1].obj.position.distanceToSquared(hd));
     for (const [id, n] of list) {
-      const gp = n.obj.position; if (gp.y > 0.35 || (gp.z < 0 ? 0 : 1) !== G.side) continue;
+      const gp = n.obj.position; if (gp.y > 0.6 || (gp.z < 0 ? 0 : 1) !== G.side) continue;
       if ((this.cd.get(id) || 0) > now()) continue;
-      for (const f of feet) {
-        if (!f) continue; const fa = toArena(f.p), d = Math.hypot(fa.x - gp.x, fa.z - gp.z);
-        const va = f.v.clone().transformDirection(World.arena.matrixWorld.clone().invert()).multiplyScalar(f.v.length()); va.y = 0;
-        const toward = va.x * (gp.x - fa.x) + va.z * (gp.z - fa.z);
-        const hit = G.desktop ? (key && d < 1.1) : (d < 0.3 && va.length() > 0.55 && toward > -0.02) || d < 0.12;
-        if (!hit) continue;
-        let dir = G.desktop ? Body.fwdFlat.clone().transformDirection(World.arena.matrixWorld.clone().invert()) : (va.length() > 0.2 ? va.clone() : V3(gp.x - fa.x, 0, gp.z - fa.z)); dir.y = 0; dir.normalize();
-        const v = this.aim(V3(gp.x, gp.y, gp.z), dir, va.length());
-        this.cd.set(id, now() + 0.5); Net.act({ t: 'kick', id, v: v.toArray() });
+      for (const f of F) {
+        const d = Math.hypot(f.p.x - gp.x, f.p.z - gp.z), vh = V3(f.v.x, 0, f.v.z), sp = vh.length(), toward = vh.x * (gp.x - f.p.x) + vh.z * (gp.z - f.p.z);
+        let v = null;
+        if (G.desktop) { if (key && d < 1.1 && gp.y < 0.35) v = this.aim(gp.clone(), Body.fwdFlat.clone().transformDirection(inv).setY(0).normalize(), 2); }
+        else if (f.tracked) {
+          // vrai pied suivi : vraie physique (on peut dribbler, jongler, tirer)
+          const dy = gp.y - (f.p.y + 0.06); if (d < 0.17 && Math.abs(dy) < 0.22 && sp > 0.25 && toward > 0) {
+            v = vh.clone().multiplyScalar(1.35); v.y = Math.max(f.v.y * 1.2, 0.35 + sp * 0.22);
+            if (sp > 2.4) { const foe = G.players[1 - G.side]; if (foe) { const to = V3(foe.head.x - gp.x, 0, foe.head.z - gp.z); if (to.normalize().dot(vh.clone().normalize()) > 0.88) v.lerp(kickVel(gp, V3(foe.head.x, 0, foe.head.z)), 0.35); } }
+          }
+        } else if (gp.y < 0.35 && ((d < 0.3 && sp > 0.55 && toward > -0.02) || d < 0.12)) {
+          const dir = sp > 0.2 ? vh.clone().normalize() : V3(gp.x - f.p.x, 0, gp.z - f.p.z).normalize(); v = this.aim(gp.clone(), dir, sp);
+        }
+        if (!v) continue;
+        this.cd.set(id, now() + (f.tracked ? 0.22 : 0.5)); Net.act({ t: 'kick', id, v: v.toArray() });
         Audio.play('shell', null, 1); Input.pulse('main', 0.4, 40); Input.pulse('off', 0.4, 40); Local.stats.kicks++;
         return;
       }
@@ -2210,7 +2380,7 @@ function step(t, frame) {
     const pose = frame.getViewerPose(r.xr.getReferenceSpace());
     if (pose) { const p = pose.transform.position, o = pose.transform.orientation; World.head.set(p.x, p.y, p.z); World.headQ.set(o.x, o.y, o.z, o.w); }
   } else { World.head.copy(World.camera.position); World.headQ.copy(World.camera.quaternion); }
-  Input.update(dt, frame); try { Body.update(frame, dt); } catch (e) { console.error(e); }
+  Input.update(dt, frame); try { Body.update(frame, dt); BodyCal.update(dt); } catch (e) { console.error(e); }
   if (G.tutoPending && r.xr.isPresenting && World.head.y > 0.5) { G.tutoPending = false; G.netReady.then(() => Tuto.begin()); }
   if (Setup.active) Setup.update(frame);
   else if (Match.started) {
@@ -2233,13 +2403,14 @@ async function connect(mode) {
 }
 async function start(mode) {
   Audio.init(); Audio.resume();
+  if (IS_HEADSET && document.getElementById('footCam')?.checked !== false) Legs.initCamera();
   G.mode = mode; G.tuto = mode === 'tuto'; Input.mainRight = prefs.get('hand', 'right') !== 'left';
   G.isHost = mode !== 'join'; G.side = G.isHost ? 0 : 1;
   let session = null;
   const xm = document.getElementById('xrmode')?.value || 'auto', force = document.getElementById('forceHands')?.checked;
   const want = xm === 'vr' && xrCaps.vr ? 'immersive-vr' : xm === 'ar' && xrCaps.ar ? 'immersive-ar' : xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
   if (want) {
-    try { session = await navigator.xr.requestSession(want, { requiredFeatures: force ? ['local-floor', 'hand-tracking'] : ['local-floor'], handTracking: { frequencyHint: 'high' }, ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking', 'body-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking'] }) }); }
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: force ? ['local-floor', 'hand-tracking'] : ['local-floor'], handTracking: { frequencyHint: 'high' }, ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking', 'body-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking', 'depth-sensing'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } }) }); }
     catch (e) { return showOverlay('Impossible de démarrer la session XR', (force ? 'Le navigateur refuse le suivi des mains obligatoire : il ne le prend probablement pas en charge. Décochez « Forcer le suivi des mains ». ' : '') + e.message, true); }
   }
   UI.landing.style.display = 'none';
@@ -2294,4 +2465,4 @@ UI.ovB.onclick = () => location.reload();
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body, Tuto, Kick, Client, MenuBtn };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body, Tuto, Kick, Client, MenuBtn, Legs, BodyCal }; window.PB_Legs = Legs;
