@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v15';
+const VERSION = 'v16';
 const CHANGES = [
+  ['v16', 'Mains suivies dans l\'espace (comme les manettes) · laser et lueur sur chaque main'],
   ['v15', 'Mains : prise en charge du pincement « select » du casque · diagnostic des entrées'],
   ['v14', 'Numéro de version visible partout'],
   ['v13', 'Meubles qui réapparaissent · lueur orange · DÉPLACER TOUT · ENREGISTRER · jeu avec les mains'],
@@ -437,10 +438,27 @@ const Input = {
       if (d.release) { for (const k of d.release) { if (k === 'fire') d.fire = false; else d.keys[k] = false; } d.release = null; }
       return;
     }
+    // Lecture directe des sources d'entrée du casque (manettes, mains, pointeurs « sans côté »)
+    const session = World.renderer.xr.getSession(), ref = World.renderer.xr.getReferenceSpace();
+    if (session && frame && ref) {
+      const srcs = [...session.inputSources], pick = { left: null, right: null };
+      for (const x of srcs) if (x.handedness === 'left' || x.handedness === 'right') pick[x.handedness] = pick[x.handedness] || x;
+      for (const x of srcs) if (x.handedness !== 'left' && x.handedness !== 'right') { if (!pick.right) pick.right = x; else if (!pick.left) pick.left = x; }
+      for (const side of ['left', 'right']) {
+        const x = pick[side]; if (!x) { if (this.hands[side] && now() - (this.hands[side].seen || 0) > 0.5) this.hands[side] = null; continue; }
+        let h = this.hands[side]; if (!h || h.src !== x) { h = this.hands[side] = { src: x, prev: [], btn: [], pos: h?.pos || V3(), q: h?.q || new THREE.Quaternion(), vel: V3(), hist: [] }; }
+        // pose : rayon de visée ; à défaut, articulation de l'index ou du poignet
+        let pose = x.targetRaySpace ? frame.getPose(x.targetRaySpace, ref) : null;
+        if (!pose && x.gripSpace) pose = frame.getPose(x.gripSpace, ref);
+        if (!pose && x.hand) { const j = x.hand.get('index-finger-metacarpal') || x.hand.get('wrist'); if (j) pose = frame.getJointPose(j, ref); }
+        if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); h.seen = now(); }
+      }
+    }
     const st = {};
     for (const side of ['left', 'right']) {
       const h = this.hands[side]; if (!h) continue;
-      h.obj.updateMatrixWorld(); h.obj.getWorldPosition(h.pos); h.obj.getWorldQuaternion(h.q);
+      if (!session) { h.obj?.updateMatrixWorld(); h.obj?.getWorldPosition(h.pos); h.obj?.getWorldQuaternion(h.q); }
+      this.viz(side, h);
       h.hist.push([now(), h.pos.clone()]); while (h.hist.length > 2 && now() - h.hist[0][0] > 0.12) h.hist.shift();
       if (h.hist.length > 1) { const [t0, p0] = h.hist[0]; h.vel.copy(h.pos).sub(p0).divideScalar(Math.max(0.016, now() - t0)); }
       h.prev = h.btn; const gp = h.src.gamepad;
@@ -471,6 +489,19 @@ const Input = {
     const [ix, md, rg, pk] = h.pinch;
     const b = [ix && !md, md && !ix, false, ix && md, rg && !ix && !md, pk && !ix && !md && !rg];
     h.isHand = true; return b;
+  },
+  // Lueur autour de chaque main + laser (la « tige ») pour voir où l'on vise
+  viz(side, h) {
+    const V = (this.vz = this.vz || {})[side] || (this.vz[side] = (() => {
+      const glow = mesh(new THREE.SphereGeometry(0.035, 16, 10), M.add(0x3fe0ff, 0.35), World.scene);
+      const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0x66ddff, transparent: true, opacity: 0.8 }));
+      World.scene.add(ray); return { glow, ray };
+    })());
+    const pressed = h.btn && (h.btn[0] || h.btn[1]);
+    V.glow.position.copy(h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = true;
+    const isMain = (side === 'right') === this.mainRight, long = Setup.active || HUDX.menuOpen;
+    V.ray.visible = isMain || long; V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
+    V.ray.material.color.setHex(pressed ? 0x50ffa0 : 0x66ddff);
   },
   down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
   pulse(which, a, ms) { const h = this.state?.[which]; const act = h?.src?.gamepad?.hapticActuators?.[0]; try { act?.pulse(a, ms); } catch { } },
@@ -1224,7 +1255,7 @@ const Setup = {
   minY: Infinity, floorMesh: null, grid: null, scanMode: null, scanPts: null, lastScanDraw: 0,
   start() {
     this.active = true; World.scene.add(this.group);
-    this.laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -6)]), new THREE.LineBasicMaterial({ color: 0x66ddff })); World.scene.add(this.laser);
+    this.laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -6)]), new THREE.LineBasicMaterial({ color: 0x66ddff })); World.scene.add(this.laser); this.laser.visible = !!G.desktop;
     this.ghost = mesh(new THREE.TorusGeometry(1, 0.03, 8, 64), M.add(0xc050ff, 0.8), World.scene); this.ghost.scale.set(RX, RY, 1); this.ghost.visible = false;
     this.floorMesh = new THREE.GridHelper(4, 20, 0x50ffa0, 0x2a8060); World.scene.add(this.floorMesh); this.floorMesh.visible = false;
     this.local = { floor: [], obs: [], ceiling: 2.5, portal: null };
@@ -1711,4 +1742,4 @@ UI.ovB.onclick = () => location.reload();
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World };
