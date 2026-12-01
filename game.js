@@ -121,15 +121,15 @@ const toArenaXZ = (T, x, z) => { const X = x - T.px, Z = z - T.pz, c = Math.cos(
 function layoutToArena(local, side) {
   const T = portalTransform(local.portal, side), sign = SIDE_SIGN(side);
   const floor = Geo.clipZ(local.floor.map(([x, z]) => toArenaXZ(T, x, z)), sign);
-  const obs = local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return { ...o, x, z, yaw: o.yaw + T.theta }; }).filter(o => o.z * sign > 0.05 && !(Math.abs(o.z) - Math.max(o.w, o.d || o.w) / 2 < 0.4 && Math.abs(o.x) - Math.max(o.w, o.d || o.w) / 2 < RX));
+  const obs = local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return o.pts ? { ...o, x, z, pts: o.pts.map(([a, b]) => toArenaXZ(T, a, b)) } : { ...o, x, z, yaw: o.yaw + T.theta }; }).filter(o => o.z * sign > 0.05 && !(Math.abs(o.z) - Math.max(o.w, o.d || o.w) / 2 < 0.4 && Math.abs(o.x) - Math.max(o.w, o.d || o.w) / 2 < RX));
   return { floor, walls: Geo.walls(floor, local.ceiling || 2.5), obs, ceiling: local.ceiling || 2.5, stylized: false };
 }
 // Stockage : relatif au portail (le joueur replace le portail à chaque session, les meubles suivent)
-function toRelative(local) { const T = portalTransform(local.portal, 1); return { floor: local.floor.map(([x, z]) => toArenaXZ(T, x, z)), obs: local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return { ...o, x, z, yaw: o.yaw + T.theta }; }), ceiling: local.ceiling }; }
+function toRelative(local) { const T = portalTransform(local.portal, 1); return { floor: local.floor.map(([x, z]) => toArenaXZ(T, x, z)), obs: local.obs.map(o => { const [x, z] = toArenaXZ(T, o.x, o.z); return o.pts ? { ...o, x, z, pts: o.pts.map(([a, b]) => toArenaXZ(T, a, b)) } : { ...o, x, z, yaw: o.yaw + T.theta }; }), ceiling: local.ceiling }; }
 function fromRelative(rel, portal) {
   const T = portalTransform(portal, 1), c = Math.cos(-T.theta), s = Math.sin(-T.theta);
   const back = (x, z) => [x * c + z * s + T.px, -x * s + z * c + T.pz];
-  return { floor: rel.floor.map(([x, z]) => back(x, z)), obs: rel.obs.map(o => { const [x, z] = back(o.x, o.z); return { ...o, x, z, yaw: o.yaw - T.theta }; }), ceiling: rel.ceiling || 2.5, portal };
+  return { floor: rel.floor.map(([x, z]) => back(x, z)), obs: rel.obs.map(o => { const [x, z] = back(o.x, o.z); return o.pts ? { ...o, x, z, pts: o.pts.map(([a, b]) => back(a, b)) } : { ...o, x, z, yaw: o.yaw - T.theta }; }), ceiling: rel.ceiling || 2.5, portal };
 }
 
 // ============================================================ RENDU
@@ -236,6 +236,7 @@ function buildPortal(side, tint) {
 
 // ---------- Pièces
 function obstacleGeo(o) {
+  if (o.pts) { const sh = new THREE.Shape(o.pts.map(([x, z]) => new THREE.Vector2(x - o.x, -(z - o.z)))); const g = new THREE.ExtrudeGeometry(sh, { depth: o.h, bevelEnabled: false }); g.rotateX(-Math.PI / 2); return g; }
   if (o.shape === 'col') return prismGeo(16, o.w / 2, o.h);
   if (o.shape === 'tri') return prismGeo(3, o.w / 2, o.h, Math.PI / 2);
   if (o.shape === 'hex') return prismGeo(6, o.w / 2, o.h, Math.PI / 6);
@@ -326,11 +327,19 @@ const Phys = {
   rebuild() {
     this.boxes = [];
     for (const L of G.layouts) if (L) {
-      for (const o of L.obs) this.add(o.x, o.h / 2, o.z, o.w / 2, o.h / 2, (o.shape === 'col' || o.shape === 'tri' || o.shape === 'hex' ? o.w : o.d) / 2 * (o.shape === 'tri' ? 0.8 : 1), o.yaw, 'room');
+      for (const o of L.obs) if (o.pts) this.addPoly(o); else this.add(o.x, o.h / 2, o.z, o.w / 2, o.h / 2, (o.shape === 'col' || o.shape === 'tri' || o.shape === 'hex' ? o.w : o.d) / 2 * (o.shape === 'tri' ? 0.8 : 1), o.yaw, 'room');
       for (const [ax, az, bx, bz, h] of L.walls) { const len = Math.hypot(bx - ax, bz - az); this.add((ax + bx) / 2, h / 2, (az + bz) / 2, len / 2, h / 2, 0.06, Math.atan2(-(bz - az), bx - ax), 'wall'); }
       const b = Geo.bounds(L.floor); this.add(b.cx, L.ceiling + 0.1, b.cz, b.w / 2 + 0.3, 0.1, b.d / 2 + 0.3, 0, 'wall');
     }
     for (const bar of G.barricades) this.add(bar.x, 0.575, bar.z, 0.65, 0.575, 0.08, bar.yaw, 'bar', bar);
+  },
+  addPoly(o) {
+    const b = Geo.bounds(o.pts), step = 0.1;
+    for (let z = b.z0 + step / 2; z < b.z1; z += step) {
+      const xs = []; for (let i = 0; i < o.pts.length; i++) { const [ax, az] = o.pts[i], [bx, bz] = o.pts[(i + 1) % o.pts.length]; if ((az > z) !== (bz > z)) xs.push(ax + (z - az) / (bz - az) * (bx - ax)); }
+      xs.sort((a, c) => a - c);
+      for (let i = 0; i + 1 < xs.length; i += 2) this.add((xs[i] + xs[i + 1]) / 2, o.h / 2, z, (xs[i + 1] - xs[i]) / 2, o.h / 2, step / 2, 0, 'room');
+    }
   },
   add(x, y, z, hx, hy, hz, yaw, kind, ref) { this.boxes.push({ x, y, z, hx, hy, hz, c: Math.cos(yaw), s: Math.sin(yaw), kind, ref }); },
   // local de la boîte : inverse de la rotation Y (three : x'=cx+sz, z'=-sx+cz)
@@ -476,7 +485,7 @@ const Local = {
     const want = W.auto ? Input.held(main, 0) : Input.down(main, 0);
     if (want && now() >= this.nextFire) { if (a.chambered) this.fire(W, a); else if (Input.down(main, 0)) Audio.play('empty', null, 0.6); }
     if (this.reloadAt && now() >= this.reloadAt) { this.reloadAt = 0; this.autoReload(W, a); Input.pulse('main', 0.6, 60); }
-    if (Input.down(main, 5) && !this.reloadAt && a.reserve > 0 && (a.mag < W.mag || !a.chambered)) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); }
+    if ((Input.down(main, 5) || Input.down(main, 3) || (Input.down(main, 0) && !a.chambered)) && !this.reloadAt && a.reserve > 0 && (a.mag < W.mag || !a.chambered)) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); }
     if (this.reloadAt) return;
     if (!off) return;
     const offPos = off.pos, hip = this.hip();
@@ -512,7 +521,8 @@ const Local = {
   hip() { const h = World.head.clone(), f = V3(0, 0, -1).applyQuaternion(World.headQ); f.y = 0; f.normalize(); const r = V3().crossVectors(f, V3(0, 1, 0)); return h.add(V3(0, -0.6, 0)).addScaledVector(r, Input.mainRight ? -0.2 : 0.2).addScaledVector(f, 0.05); },
   fire(W, a) {
     this.nextFire = now() + 1 / W.rate; a.chambered = false;
-    if (!W.pump && a.inserted && a.mag > 0) { a.mag--; a.chambered = true; }
+    if (a.inserted && a.mag > 0) { a.mag--; a.chambered = true; }
+    if (!a.chambered && a.reserve > 0) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); Audio.play('magout'); }
     const { o, d } = this.muzzle(), seed = (Math.random() * 1e9) | 0;
     const ao = toArena(o), ad = d.clone().transformDirection(World.arena.matrixWorld.clone().invert()).normalize();
     // effet local immédiat
@@ -831,7 +841,7 @@ class Bot {
   constructor(L, diff) {
     this.L = L; this.pr = PROFILES[diff]; this.p = G.players[1];
     const b = Geo.bounds(L.floor), cell = 0.25; this.g = { b, cell, w: Math.ceil(b.w / cell), h: Math.ceil(b.d / cell) };
-    this.walk = []; for (let x = 0; x < this.g.w; x++) for (let y = 0; y < this.g.h; y++) { const [px, pz] = this.cellPos(x, y); let ok = Geo.sdist([px, pz], L.floor) > 0.35 && pz > 0.9; if (ok) for (const o of L.obs) { const X = px - o.x, Z = pz - o.z, c = Math.cos(o.yaw), s = Math.sin(o.yaw); const lx = X * c - Z * s, lz = X * s + Z * c; if (Math.abs(lx) < o.w / 2 + 0.35 && Math.abs(lz) < (o.d || o.w) / 2 + 0.35) { ok = false; break; } } this.walk[x * this.g.h + y] = ok; }
+    this.walk = []; for (let x = 0; x < this.g.w; x++) for (let y = 0; y < this.g.h; y++) { const [px, pz] = this.cellPos(x, y); let ok = Geo.sdist([px, pz], L.floor) > 0.35 && pz > 0.9; if (ok) for (const o of L.obs) { if (o.pts) { if (Geo.sdist([px, pz], o.pts) > -0.35) { ok = false; break; } continue; } const X = px - o.x, Z = pz - o.z, c = Math.cos(o.yaw), s = Math.sin(o.yaw); const lx = X * c - Z * s, lz = X * s + Z * c; if (Math.abs(lx) < o.w / 2 + 0.35 && Math.abs(lz) < (o.d || o.w) / 2 + 0.35) { ok = false; break; } } this.walk[x * this.g.h + y] = ok; }
     this.reset();
   }
   cellPos(x, y) { return [this.g.b.x0 + (x + 0.5) * this.g.cell, this.g.b.z0 + (y + 0.5) * this.g.cell]; }
@@ -962,7 +972,7 @@ const Zone = {
     for (const o of this.obs) {
       if (o.removed) continue;
       const X = torso.x - o.x, Z = torso.z - o.z, c = Math.cos(o.yaw), sn = Math.sin(o.yaw), lx = X * c - Z * sn, lz = X * sn + Z * c;
-      const inside = torso.y < o.h - 0.05 && (o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.12 : Math.abs(lx) < o.w / 2 - 0.12 && Math.abs(lz) < (o.d || o.w) / 2 - 0.12);
+      const inside = torso.y < o.h - 0.05 && (o.pts ? Geo.sdist([torso.x, torso.z], o.pts) > 0.12 : o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.12 : Math.abs(lx) < o.w / 2 - 0.12 && Math.abs(lz) < (o.d || o.w) / 2 - 0.12);
       const t = inside ? (this.ghostT.get(o) || 0) + dt : 0; this.ghostT.set(o, t);
       if (t > 0.6) { o.removed = true; Net.act({ t: 'ghost', x: o.x, z: o.z }); HUDX.msg('MEUBLE FANTÔME', 'Vous l\'avez traversé : il est retiré de la partie', 3, '#ffc23d'); }
     }
@@ -991,10 +1001,11 @@ const HUDX = {
     else if (ph === 'end') { const w = G.lastWinner, won = w === G.side, draw = w === 2; this.msg(draw ? 'ÉGALITÉ' : won ? 'MANCHE GAGNÉE' : 'MANCHE PERDUE', G.lastReason, 5, draw ? '#ffc23d' : won ? '#3fe0ff' : '#ff4455'); Audio.play(won ? 'win' : 'lose'); }
     else if (ph === 'over') { const mine = G.scores[G.side], th = G.scores[1 - G.side]; this.openMenu(mine > th ? 'VICTOIRE' : 'DÉFAITE', `Score final ${mine} – ${th}`, [...(G.isHost ? [{ label: 'REVANCHE', cb: () => { Net.act({ t: 'rematch' }); this.closeMenu(); } }] : []), { label: 'QUITTER', cb: quitToMenu }]); }
   },
-  openMenu(title, sub, buttons) {
-    this.menuOpen = true; this.buttons = buttons; this.menuTitle = title; this.menuSub = sub; this.hover = -1; this.drawMenu();
+  openMenu(title, sub, buttons, side = false) {
+    this.menuSide = side; this.menuOpen = true; this.buttons = buttons; this.menuTitle = title; this.menuSub = sub; this.hover = -1; this.drawMenu();
     this.lazyQ.copy(World.headQ); const e = new THREE.Euler().setFromQuaternion(this.lazyQ, 'YXZ'); this.lazyQ.setFromEuler(new THREE.Euler(0, e.y, 0));
-    this.place(this.menu.mesh, 0, -0.05, -1.1, 2); this.menu.mesh.visible = true;
+    if (side) { this.place(this.menu.mesh, -0.75, -0.35, -0.9, 2); this.menu.mesh.rotateY(0.6); this.menu.mesh.rotateX(-0.35); } else this.place(this.menu.mesh, 0, -0.05, -1.1, 2);
+    this.menu.mesh.visible = true;
   },
   closeMenu() { this.menuOpen = false; this.menu.mesh.visible = false; },
   drawMenu() {
@@ -1059,6 +1070,8 @@ class HeightGrid {
     if (Geo.sdist([x, z], this.poly) < 0.12) return; // ignore les murs
     const k = i * this.h + j; this.v[k] = Math.max(this.v[k], y); this.n[k] = Math.min(65000, this.n[k] + 1);
   }
+  brush(x, y, z, r) { for (let dx = -r; dx <= r; dx += this.cell * 0.7) for (let dz = -r; dz <= r; dz += this.cell * 0.7) if (dx * dx + dz * dz <= r * r) { this.add(x + dx, y, z + dz); this.add(x + dx, y, z + dz); this.add(x + dx, y, z + dz); } }
+  erase(x, z, r) { let n = 0; for (let i = 0; i < this.w; i++) for (let j = 0; j < this.h; j++) { const k = i * this.h + j; if (!this.v[k]) continue; const cx = this.b.x0 + (i + 0.5) * this.cell, cz = this.b.z0 + (j + 0.5) * this.cell; if ((cx - x) ** 2 + (cz - z) ** 2 <= r * r) { this.v[k] = 0; this.n[k] = 0; n++; } } return n; }
   count() { let c = 0; for (let k = 0; k < this.v.length; k++) if (this.v[k] > 0) c++; return c; }
   // Regroupe les cellules occupées en meubles (boîte orientée ou cylindre)
   objects(minHits, dilate) {
@@ -1089,7 +1102,8 @@ class HeightGrid {
 function sanitizeObstacles(obs, floor) {
   const area = Math.max(1, Geo.bounds(floor).w * Geo.bounds(floor).d); let used = 0; const out = [];
   for (const o of obs) {
-    const w = clamp(o.w, 0.1, 2.6), d = clamp(o.d || o.w, 0.1, 2.6), h = clamp(o.h, 0.1, 2.2), a = w * d;
+    if (o.pts && (o.w > 3.6 || o.d > 3.6 || o.pts.length > 40)) continue;
+    const w = o.pts ? o.w : clamp(o.w, 0.1, 2.6), d = o.pts ? o.d : clamp(o.d || o.w, 0.1, 2.6), h = clamp(o.h, 0.1, 2.2), a = w * d * (o.pts ? 0.75 : 1);
     if (out.length >= 14 || used + a > area * 0.4) continue;
     used += a; out.push({ ...o, w, d, h });
   }
@@ -1132,8 +1146,7 @@ const Setup = {
       b('TRACER LA ZONE', () => { this.tool = 'zone'; this.clicks = []; this.say('Cliquez les coins de la zone au sol, puis A/X pour fermer.'); }),
       b('SCANNER LES MEUBLES', () => this.startScan(), '#ffc23d'),
       b('IMPORTER (CASQUE)', () => this.importSensors()),
-      b('MEUBLE CARRÉ', () => { this.tool = 'furn'; this.clicks = []; this.say('Visez le sol : 1er coin + gâchette.'); }),
-      b('MEUBLE ROND', () => { this.tool = 'round'; this.clicks = []; this.say('Visez le centre du meuble au sol + gâchette.'); }),
+      b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
       b('REFAIRE LE SOL', () => this.floorMenu()),
       b('SUPPRIMER UN MEUBLE', () => { this.tool = 'delete'; this.say('Visez un meuble (bleu) + gâchette pour le supprimer.'); }, '#ff4455'),
       b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.cleared = true; prefs.set('room', null); this.preview(); this.say('Tout est effacé (y compris la pièce enregistrée).'); }, '#ff4455'),
@@ -1154,7 +1167,7 @@ const Setup = {
     }
     if (this.tool === 'scan') { this.scanStep(frame); return; }
     if (this.tool === 'delete') { this.deleteStep(h); return; }
-    if ((this.tool === 'furn' || this.tool === 'round') && this.clicks.length === (this.tool === 'furn' ? 3 : 2)) { this.heightClick(); return; }
+    if (this.tool === 'height') { this.heightStep(h); return; }
     const p = this.floorHit(), overMenu = HUDX.hover >= 0;
     this.ghost.visible = this.tool === 'portal' && !!p;
     if (p && this.tool === 'portal') { const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize(); this.ghost.position.set(p.x, World.floorY + RY, p.z); this.ghost.rotation.y = Math.atan2(dir.x, dir.z); }
@@ -1167,21 +1180,27 @@ const Setup = {
       this.local.portal = portal; this.tool = 'none';
       if (this.local.floor.length < 3) this.local.floor = fromRelative({ floor: [[-1.75, 0], [-1.75, 4.2], [1.75, 4.2], [1.75, 0]], obs: [] }, portal).floor;
       this.say(saved ? 'Portail placé, meubles replacés. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : tracez-la si besoin, puis SCANNER LES MEUBLES.');
+    } else if (this.tool === 'poly') {
+      if (this.clicks.length >= 3 && Math.hypot(p.x - this.clicks[0].x, p.z - this.clicks[0].z) < 0.15) { this.closePoly(); return; }
+      this.clicks.push(p); this.say(this.clicks.length < 3 ? `Point ${this.clicks.length} posé. Continuez le contour.` : `Point ${this.clicks.length} posé. Recliquez le 1er point (orange) pour fermer.`);
     } else this.clicks.push(p);
-    if (this.tool === 'furn') this.say(['', '2e coin (même côté) + gâchette.', 'Côté opposé + gâchette.', 'Posez la manette SUR le dessus du meuble + gâchette.'][this.clicks.length]);
-    if (this.tool === 'round') this.say(this.clicks.length === 1 ? 'Visez le bord du meuble + gâchette.' : 'Posez la manette SUR le dessus du meuble + gâchette.');
     this.preview();
   },
-  heightClick() {
-    const h = Input.state?.main; if (!h || HUDX.hover >= 0 || !Input.down(h, 0)) return;
-    const top = clamp(this.hy(h.pos), 0.15, 2.2);
-    if (this.tool === 'round') { const [c, e] = this.clicks, r = Math.max(0.1, Math.hypot(e.x - c.x, e.z - c.z)); this.local.obs.push({ shape: 'col', x: c.x, z: c.z, w: r * 2, d: r * 2, h: top, yaw: 0 }); }
-    else {
-      const [a, b, c] = this.clicks, ex = b.x - a.x, ez = b.z - a.z, w = Math.hypot(ex, ez); if (w < 0.1) { this.clicks = []; return; }
-      const ux = ex / w, uz = ez / w, nx = -uz, nz = ux, depth = (c.x - a.x) * nx + (c.z - a.z) * nz;
-      this.local.obs.push({ shape: 'box', x: a.x + ux * w / 2 + nx * depth / 2, z: a.z + uz * w / 2 + nz * depth / 2, w, d: Math.abs(depth), h: top, yaw: Math.atan2(-uz, ux) });
+  closePoly() {
+    const pts = this.clicks.map(c => [c.x, c.z]), b = Geo.bounds(pts);
+    this.pending = { shape: 'poly', pts, x: b.cx, z: b.cz, w: b.w, d: b.d, h: 0.5, yaw: 0 };
+    this.clicks = []; this.tool = 'height'; Audio.play('click'); Input.pulse('main', 0.5, 60);
+    this.say('Meuble fermé. Posez la manette SUR le dessus du meuble (montez, descendez), puis appuyez sur A pour valider la hauteur.');
+    this.preview();
+  },
+  heightStep(h) {
+    const o = this.pending; if (!o) { this.tool = 'none'; return; }
+    o.h = clamp(this.hy(h.pos), 0.12, 2.3);
+    if (!this.hMesh || this.hMesh.userData.h !== o.h.toFixed(2)) { if (this.hMesh) this.group.remove(this.hMesh); this.hMesh = mesh(obstacleGeo(o), M.add(0xffc23d, 0.35), this.group, o.x, 0, o.z); this.hMesh.userData.h = o.h.toFixed(2); }
+    if (Input.down(h, 4)) {
+      this.local.obs.push(o); this.pending = null; this.hMesh = null; this.tool = 'poly'; Audio.play('place'); Input.pulse('main', 0.7, 80);
+      this.say(`Meuble ajouté (${o.h.toFixed(2)} m de haut, ${this.local.obs.length} au total). Cliquez le contour du suivant, ou choisissez un autre outil.`); this.preview();
     }
-    this.clicks = []; this.say('Meuble ajouté (' + this.local.obs.length + ').'); Audio.play('click'); this.preview();
   },
   deleteStep(h) {
     const ray = new THREE.Raycaster(h.pos.clone(), V3(0, 0, -1).applyQuaternion(h.q), 0, 10);
@@ -1193,22 +1212,29 @@ const Setup = {
   // ---------- Scan automatique des meubles dans la zone
   startScan() {
     if (this.local.floor.length < 3) { this.say('Placez d\'abord le portail ou tracez la zone.'); return; }
-    this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z]));
-    this.tool = 'scan'; this.scanStart = now();
+    if (!this.grid) this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z]));
+    this.tool = 'scan';
     const session = World.renderer.xr.getSession(), depth = session && session.depthUsage === 'cpu-optimized';
     this.scanMode = depth ? 'depth' : 'sweep';
-    HUDX.openMenu('SCAN DES MEUBLES', depth
-      ? 'Capteur de profondeur actif : regardez lentement toute la zone (meubles, coins) pendant 15 à 30 s.'
-      : 'Maintenez la gâchette et passez la manette sur le DESSUS de chaque meuble (toute la surface, ronds compris).', [
-      { label: 'TERMINER LE SCAN', cb: () => this.finishScan(), color: '#50ffa0' },
-      { label: 'ANNULER', cb: () => { this.tool = 'none'; this.clearScanPreview(); this.mainMenu(); } },
-    ]);
+    if (!this.cursor) { this.cursor = mesh(new THREE.SphereGeometry(1, 16, 10), M.add(0xffc23d, 0.35), World.scene); }
+    this.cursor.visible = true;
+    HUDX.openMenu('SCAN DES MEUBLES', (depth ? 'Regardez la pièce : les points apparaissent seuls. ' : '') + 'GÂCHETTE = pinceau (passez sur le dessus des meubles) · GRIP = gomme · joystick = taille', [
+      { label: 'TERMINER', cb: () => this.finishScan(), color: '#50ffa0' },
+      { label: 'TOUT GOMMER', cb: () => { this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z])); this.drawScan(); }, color: '#ff4455' },
+      { label: 'ANNULER', cb: () => { this.tool = 'none'; this.cursor.visible = false; this.clearScanPreview(); this.mainMenu(); } },
+    ], true);
+    this.brushR = this.brushR || 0.1;
   },
   scanStep(frame) {
-    const S = Input.state, g = this.grid, fy = World.floorY;
-    if (this.scanMode === 'sweep') {
-      for (const c of [S.main, S.off]) if (c && Input.held(c, 0) && HUDX.hover < 0) { g.add(c.pos.x, c.pos.y - fy - 0.03, c.pos.z); g.add(c.pos.x, c.pos.y - fy - 0.03, c.pos.z); g.add(c.pos.x, c.pos.y - fy - 0.03, c.pos.z); Input.pulse(c === S.main ? 'main' : 'off', 0.05, 10); }
-    } else if (frame) {
+    const S = Input.state, g = this.grid, fy = World.floorY, m = S.main;
+    // taille du pinceau au joystick
+    const ax = m.axes ? (m.axes[3] || 0) : 0; if (Math.abs(ax) > 0.5) this.brushR = clamp(this.brushR - ax * 0.15 * 0.016, 0.04, 0.3);
+    const erasing = Input.held(m, 1), painting = Input.held(m, 0) && HUDX.hover < 0;
+    this.cursor.position.copy(m.pos); this.cursor.scale.setScalar(this.brushR); this.cursor.material.color.setHex(erasing ? 0xff4455 : 0xffc23d);
+    if (painting && !erasing) { g.brush(m.pos.x, m.pos.y - fy - 0.03, m.pos.z, this.brushR); Input.pulse('main', 0.05, 10); this.dirty = true; }
+    if (erasing) { if (g.erase(m.pos.x, m.pos.z, this.brushR)) { Input.pulse('main', 0.15, 10); this.dirty = true; } }
+    if (S.off && Input.held(S.off, 1)) { if (g.erase(S.off.pos.x, S.off.pos.z, this.brushR)) this.dirty = true; }
+    if (this.scanMode === 'depth' && frame && !erasing) {
       const ref = World.renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(ref);
       if (pose) for (const view of pose.views) {
         let di = null; try { di = frame.getDepthInformation(view); } catch { }
@@ -1220,20 +1246,22 @@ const Setup = {
           const dir = V3(u * 2 - 1, 1 - v * 2, 1).applyMatrix4(inv); dir.multiplyScalar(-dm / dir.z);
           const w = dir.applyMatrix4(cam); g.add(w.x, w.y - fy, w.z);
         }
+        this.dirty = true;
       }
     }
-    if (now() - this.lastScanDraw > 0.3) { this.lastScanDraw = now(); this.drawScan(); this.say(`${g.count()} points captés · ${g.objects(this.scanMode === 'depth' ? 3 : 1, this.scanMode === 'depth' ? 1 : 2).length} meubles détectés`); }
+    if (this.dirty && now() - this.lastScanDraw > 0.12) { this.dirty = false; this.lastScanDraw = now(); this.drawScan(); }
+    if (now() - (this.lastInfo || 0) > 0.6) { this.lastInfo = now(); HUDX.menuSub = `${g.count()} points · ${g.objects(this.scanMode === 'depth' ? 3 : 1, 1).length} meubles détectés · gâchette = pinceau, grip = gomme`; HUDX.drawMenu(); }
   },
   drawScan() {
     this.clearScanPreview(); const g = this.grid, pts = [];
     for (let i = 0; i < g.w; i++) for (let j = 0; j < g.h; j++) { const v = g.v[i * g.h + j]; if (v > 0) pts.push(g.b.x0 + (i + 0.5) * g.cell, v + World.floorY, g.b.z0 + (j + 0.5) * g.cell); }
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    this.scanPts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffc23d, size: 0.04 })); World.scene.add(this.scanPts);
+    this.scanPts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffe070, size: 0.035, sizeAttenuation: true })); World.scene.add(this.scanPts);
   },
   clearScanPreview() { if (this.scanPts) { World.scene.remove(this.scanPts); this.scanPts.geometry.dispose(); this.scanPts = null; } },
   finishScan() {
-    const found = this.grid.objects(this.scanMode === 'depth' ? 3 : 1, this.scanMode === 'depth' ? 1 : 2);
-    this.local.obs = sanitizeObstacles(found, this.local.floor); this.tool = 'none'; this.clearScanPreview(); this.imported = true;
+    const found = this.grid.objects(this.scanMode === 'depth' ? 3 : 1, 1); if (this.cursor) this.cursor.visible = false;
+    this.local.obs = sanitizeObstacles([...this.local.obs.filter(o => o.pts), ...found], this.local.floor); this.tool = 'none'; this.clearScanPreview(); this.imported = true;
     this.mainMenu(); this.say(`${this.local.obs.length} meubles détectés (${this.local.obs.filter(o => o.shape === 'col').length} ronds). Corrigez si besoin puis VALIDER.`); this.preview();
   },
   importSensors() {
@@ -1267,7 +1295,8 @@ const Setup = {
     const holo = M.add(0x3fa0ff, 0.25);
     this.local.obs.forEach((o, i) => { const m = mesh(obstacleGeo(o), M.add(0x3fa0ff, 0.3), this.group, o.x, 0, o.z); m.userData.obs = i; m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); });
     const pts = this.local.floor.map(([x, z]) => V3(x, 0.01, z)); if (pts.length > 2) this.group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x50ffa0 })));
-    for (const c of this.clicks) mesh(new THREE.SphereGeometry(0.03), M.glow(0xffc23d), this.group, c.x, 0.02, c.z);
+    this.clicks.forEach((c, i) => mesh(new THREE.SphereGeometry(i === 0 ? 0.06 : 0.03), M.glow(i === 0 ? 0xff8020 : 0xffc23d), this.group, c.x, 0.02, c.z));
+    if (this.clicks.length > 1) this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(this.clicks.map(c => V3(c.x, 0.02, c.z))), new THREE.LineBasicMaterial({ color: 0xffc23d })));
     if (this.local.portal) { const p = this.local.portal, r = mesh(new THREE.TorusGeometry(1, 0.04, 8, 64), M.add(0xc050ff, 0.9), this.group, p.x, RY, p.z); r.scale.set(RX, RY, 1); r.rotation.y = Math.atan2(p.dx, p.dz); }
   },
   validate() {
