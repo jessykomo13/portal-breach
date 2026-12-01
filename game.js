@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v18';
+const VERSION = 'v19';
 const CHANGES = [
+  ['v19', 'Manettes prioritaires : les mains se coupent dès qu\'une manette est active · réglage (position + rotation) des mains'],
   ['v18', 'Main entière affichée (doigts) · position = paume, direction = poignet : ouvrir/fermer la main ne bouge plus la visée'],
   ['v17', 'Diagnostic complet des mains · position par articulations / grip · option « forcer le suivi des mains » et mode VR'],
   ['v16', 'Mains suivies dans l\'espace (comme les manettes) · laser et lueur sur chaque main'],
@@ -458,7 +459,9 @@ const Input = {
     // Lecture directe des sources d'entrée du casque (manettes, mains, pointeurs « sans côté »)
     const session = World.renderer.xr.getSession(), ref = World.renderer.xr.getReferenceSpace();
     if (session && frame && ref) {
-      const srcs = [...session.inputSources], pick = { left: null, right: null };
+      let srcs = [...session.inputSources]; const pads = srcs.filter(x => !x.hand && x.gamepad && x.gamepad.buttons.length > 1);
+      this.usingPads = pads.length > 0; if (this.usingPads) srcs = pads; // dès qu'une manette est là, on ignore les mains
+      const pick = { left: null, right: null };
       for (const x of srcs) if (x.handedness === 'left' || x.handedness === 'right') pick[x.handedness] = pick[x.handedness] || x;
       for (const x of srcs) if (x.handedness !== 'left' && x.handedness !== 'right') { if (!pick.right) pick.right = x; else if (!pick.left) pick.left = x; }
       for (const side of ['left', 'right']) {
@@ -476,7 +479,7 @@ const Input = {
         if (!pose && x.targetRaySpace && x.targetRayMode !== 'gaze' && x.targetRayMode !== 'screen') { pose = frame.getPose(x.targetRaySpace, ref); if (pose) via = 'rayon'; }
         if (!pose && x.gripSpace) { pose = frame.getPose(x.gripSpace, ref); if (pose) via = 'grip'; }
         h.via = via; h.mode = x.targetRayMode;
-        if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); h.seen = now(); h.tracked = true; } else h.tracked = false;
+        if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); if (x.hand) this.applyCal(h.pos, h.q); h.seen = now(); h.tracked = true; } else h.tracked = false;
       }
     }
     const st = {};
@@ -510,6 +513,9 @@ const Input = {
     const b = [ix && !md, md && !ix, false, ix && md, rg && !ix && !md, pk && !ix && !md && !rg];
     h.isHand = true; return b;
   },
+  cal: prefs.get('handCal', { f: 0, u: 0, s: 0, pitch: 0, yaw: 0 }),
+  calOffset() { const e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ'), yaw = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, e.y, 0)); return V3(this.cal.s, this.cal.u, -this.cal.f).applyQuaternion(yaw); },
+  applyCal(pos, q) { pos.add(this.calOffset()); if (q) q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(this.cal.pitch, this.cal.yaw, 0, 'YXZ'))); },
   // Main entière : articulations + os de chaque doigt
   skeleton(h, hand, frame, ref) {
     const F = ['thumb', 'index-finger', 'middle-finger', 'ring-finger', 'pinky-finger'];
@@ -522,7 +528,7 @@ const Input = {
     const pos = {}, mtx = new THREE.Matrix4(), q = new THREE.Quaternion(); let i = 0;
     for (const [name, j] of hand.entries ? hand.entries() : []) {
       const p = frame.getJointPose(j, ref); if (!p) continue;
-      const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); pos[name] = v;
+      const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); this.applyCal(v); pos[name] = v;
       const r = Math.max(0.004, (p.radius || 0.008) * 0.7); mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i++, mtx);
     }
     h.sk.joints.count = i; h.sk.joints.instanceMatrix.needsUpdate = true;
@@ -542,7 +548,7 @@ const Input = {
     const ok = h.tracked !== false; V.glow.position.copy(h.pos); V.glow.material.color.setHex(pressed ? 0x50ffa0 : 0x3fe0ff); V.glow.scale.setScalar(pressed ? 0.8 : 1); V.glow.visible = ok;
     const isMain = (side === 'right') === this.mainRight, long = Setup.active || HUDX.menuOpen;
     V.ray.visible = ok && (isMain || long);
-    if (h.sk) h.sk.joints.visible = h.sk.bones.visible = ok && !!h.src.hand; V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
+    if (h.sk) h.sk.joints.visible = h.sk.bones.visible = ok && !!h.src.hand && !this.usingPads; V.ray.position.copy(h.pos); V.ray.quaternion.copy(h.q); V.ray.scale.set(1, 1, long ? 4 : 0.6);
     V.ray.material.color.setHex(pressed ? 0x50ffa0 : 0x66ddff);
   },
   down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
@@ -1322,12 +1328,27 @@ const Setup = {
       { label: 'RECOMMENCER', cb: () => { this.minY = Infinity; this.say('Reposez une manette au sol.'); } },
       { label: 'GARDER LE SOL DU CASQUE', cb: () => { World.floorY = 0; this.mainMenu(); } },
       { label: 'DIAGNOSTIC MAINS', cb: () => HUDX.toggleDiag(), color: '#ffc23d' },
+      { label: 'RÉGLER LES MAINS', cb: () => this.calMenu(), color: '#ffc23d' },
     ]);
   },
   confirmFloor() {
     if (!isFinite(this.minY)) { this.say('Aucune manette détectée près du sol : posez-la par terre.'); return; }
     World.floorY = this.minY - 0.025; // l'origine du rayon est ~2,5 cm au-dessus du point de contact
     Audio.play('place'); Input.pulse('main', 0.6, 80); this.mainMenu();
+  },
+  // ---------- Réglage des mains : décaler et tourner le squelette / la visée pour qu'ils collent à la vraie main
+  calMenu() {
+    const c = Input.cal, st = 0.01, rt = 3 * Math.PI / 180, save = () => { prefs.set('handCal', c); this.calMenu(); };
+    const txt = `Avant ${Math.round(c.f * 100)} cm · Haut ${Math.round(c.u * 100)} cm · Côté ${Math.round(c.s * 100)} cm · Visée ↕ ${Math.round(c.pitch * 180 / Math.PI)}° ↔ ${Math.round(c.yaw * 180 / Math.PI)}°`;
+    HUDX.openMenu('RÉGLER LES MAINS', 'Regardez vos mains : décalez/tournez jusqu\'à ce que le squelette colle aux vraies mains. ' + txt, [
+      { label: 'RECULER', cb: () => { c.f -= st; save(); } }, { label: 'AVANCER', cb: () => { c.f += st; save(); } },
+      { label: 'DESCENDRE', cb: () => { c.u -= st; save(); } }, { label: 'MONTER', cb: () => { c.u += st; save(); } },
+      { label: 'À GAUCHE', cb: () => { c.s -= st; save(); } }, { label: 'À DROITE', cb: () => { c.s += st; save(); } },
+      { label: 'VISÉE ↓', cb: () => { c.pitch -= rt; save(); } }, { label: 'VISÉE ↑', cb: () => { c.pitch += rt; save(); } },
+      { label: 'VISÉE ←', cb: () => { c.yaw += rt; save(); } }, { label: 'VISÉE →', cb: () => { c.yaw -= rt; save(); } },
+      { label: 'RÉINITIALISER', cb: () => { Object.assign(c, { f: 0, u: 0, s: 0, pitch: 0, yaw: 0 }); save(); }, color: '#ff4455' },
+      { label: 'TERMINÉ', cb: () => (this.stage === 'floor' ? this.floorMenu() : this.mainMenu()), color: '#50ffa0' },
+    ]);
   },
   // ---------- Étape 2 : pièce, meubles, portail
   mainMenu() {
@@ -1342,6 +1363,7 @@ const Setup = {
       b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
       b('REFAIRE LE SOL', () => this.floorMenu()),
       b('DIAGNOSTIC MAINS', () => HUDX.toggleDiag(), '#ffc23d'),
+      b('RÉGLER LES MAINS', () => this.calMenu(), '#ffc23d'),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
       b('DÉPLACER TOUT', () => { this.tool = 'moveAll'; this.say('Maintenez la gâchette : tous les meubles et la zone suivent le laser · joystick = tourner l\'ensemble · relâchez pour poser.'); }, '#50b0ff'),
       b('ENREGISTRER', () => { if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; } prefs.set('room', toRelative(this.local)); Audio.play('place'); this.say('Pièce enregistrée : elle sera reprise au prochain lancement.'); }, '#50ffa0'),
