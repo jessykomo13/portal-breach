@@ -1257,7 +1257,7 @@ const Setup = {
     if ((this.tool === 'poly' || this.tool === 'zone') && this.clicks.length >= 3 && Input.down(h, 0) && !overMenu) {
       const f = this.clicks[0].clone(); f.y = World.floorY + 0.02;
       const d = V3(0, 0, -1).applyQuaternion(h.q), toF = f.clone().sub(h.pos), along = toF.dot(d), rayDist = along > 0 ? toF.sub(d.clone().multiplyScalar(along)).length() : 99;
-      if (rayDist < 0.25 || (p && Math.hypot(p.x - f.x, p.z - f.z) < 0.4)) { this.tool === 'poly' ? this.closePoly() : this.closeZone(); return; }
+      if (rayDist < 0.08 || (p && Math.hypot(p.x - f.x, p.z - f.z) < 0.12)) { this.tool === 'poly' ? this.closePoly() : this.closeZone(); return; }
     }
     if (this.tool === 'zone' && Input.down(h, 4) && this.clicks.length >= 3) { this.closeZone(); return; }
     this.ghost.visible = this.tool === 'portal' && !!p;
@@ -1415,7 +1415,7 @@ const Setup = {
     const holo = M.add(0x3fa0ff, 0.25);
     this.local.obs.forEach((o, i) => { const m = mesh(obstacleGeo(o), M.add(0x3fa0ff, 0.3), this.group, o.x, 0, o.z); m.userData.obs = i; m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); });
     const pts = this.local.floor.map(([x, z]) => V3(x, 0.01, z)); if (pts.length > 2) this.group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x50ffa0 })));
-    this.clicks.forEach((c, i) => mesh(new THREE.SphereGeometry(i === 0 && this.clicks.length >= 3 ? 0.1 : i === 0 ? 0.06 : 0.03), M.glow(i === 0 ? 0xff8020 : 0xffc23d), this.group, c.x, 0.02, c.z));
+    this.clicks.forEach((c, i) => mesh(new THREE.SphereGeometry(i === 0 ? 0.045 : 0.03), M.glow(i === 0 ? 0xff8020 : 0xffc23d), this.group, c.x, 0.02, c.z));
     if (this.clicks.length > 1) this.group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(this.clicks.map(c => V3(c.x, 0.02, c.z))), new THREE.LineBasicMaterial({ color: 0xffc23d })));
     if (this.local.portal) { const p = this.local.portal, r = mesh(new THREE.TorusGeometry(1, 0.04, 8, 64), M.add(0xc050ff, 0.9), this.group, p.x, RY, p.z); r.scale.set(RX, RY, 1); r.rotation.y = Math.atan2(p.dx, p.dz); }
   },
