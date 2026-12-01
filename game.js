@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v21';
+const VERSION = 'v22';
 const CHANGES = [
+  ['v22', 'Bouton ← MENU : au poignet en casque (viser ou toucher + gâchette), en haut à gauche sur PC/téléphone, et dans les menus de la pièce'],
   ['v21', 'Tutoriel (manettes puis mains, étapes à passer) · coup de pied dans les grenades · coudes qui suivent le poignet · nouveaux pas des pieds · main autour de la manette'],
   ['v20', 'Corps entier : bras, jambes, pieds (réels sur Meta si dispo, estimés sinon) · mains visibles même avec les manettes · point devant la manette supprimé'],
   ['v19', 'Manettes prioritaires : les mains se coupent dès qu\'une manette est active · réglage (position + rotation) des mains'],
@@ -428,7 +429,7 @@ const Input = {
       ctrl.addEventListener('connected', e => { const h = e.data.handedness; if (h === 'left' || h === 'right') { this.hands[h] = { obj: ctrl, src: e.data, prev: [], btn: [], pos: V3(), q: new THREE.Quaternion(), vel: V3(), hist: [] }; } });
       ctrl.addEventListener('disconnected', e => { for (const k of ['left', 'right']) if (this.hands[k] && this.hands[k].obj === ctrl) this.hands[k] = null; });
     }
-    addEventListener('keydown', e => { this.desk.keys[e.code] = true; if (e.code === 'Escape' && G.desktop && !HUDX.menuOpen && !document.pointerLockElement) Flat.pause(); });
+    addEventListener('keydown', e => { this.desk.keys[e.code] = true; if (e.code === 'Escape' && G.desktop && !HUDX.menuOpen && !document.pointerLockElement) Flat.pause(); if (e.code === 'Backspace' && G.desktop && Match.started) quitToMenu(); });
     addEventListener('keyup', e => { this.desk.keys[e.code] = false; });
     const cv = World.renderer.domElement;
     cv.addEventListener('contextmenu', e => e.preventDefault());
@@ -1403,6 +1404,7 @@ const Setup = {
       { label: 'GARDER LE SOL DU CASQUE', cb: () => { World.floorY = 0; this.mainMenu(); } },
       { label: 'DIAGNOSTIC MAINS', cb: () => HUDX.toggleDiag(), color: '#ffc23d' },
       { label: 'RÉGLER LES MAINS', cb: () => this.calMenu(), color: '#ffc23d' },
+      { label: '← MENU PRINCIPAL', cb: quitToMenu, color: '#8ea6c0' },
     ]);
   },
   confirmFloor() {
@@ -1446,6 +1448,7 @@ const Setup = {
       b('SUPPRIMER UN MEUBLE', () => { this.tool = 'delete'; this.say('Visez un meuble (bleu) + gâchette pour le supprimer.'); }, '#ff4455'),
       b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.cleared = true; prefs.set('room', null); this.preview(); this.say('Tout est effacé (y compris la pièce enregistrée).'); }, '#ff4455'),
       b('VALIDER', () => this.validate(), '#50ffa0'),
+      b('← MENU PRINCIPAL', quitToMenu, '#8ea6c0'),
     ]);
   },
   say(t) { this.info = t; HUDX.menuSub = t; HUDX.drawMenu(); },
@@ -1727,6 +1730,27 @@ function updateMyPose() {
   if (S.off) { me.lh.copy(toArena(S.off.pos)); me.lq.copy(qToArena(S.off.q)); }
   me.item = Local.cur; me.shieldUp = Local.shieldUp; updateShieldPos(me);
 }
+
+// ============================================================ BOUTON « MENU » AU POIGNET : retour direct au menu principal
+const MenuBtn = {
+  P: null, hover: false,
+  update() {
+    if (G.desktop) return;
+    if (!this.P) { this.P = new Panel(0.12, 0.05, 300); Local.offMount.add(this.P.mesh); this.P.mesh.position.set(0, 0.035, 0.16); this.P.mesh.rotation.x = -1.0; this.draw(); }
+    const M = this.P.mesh, S = Input.state; M.visible = !!(S && S.off) && !HUDX.menuOpen;
+    let hover = false; const h = S?.main;
+    if (M.visible && h) {
+      M.updateMatrixWorld(); const wp = M.getWorldPosition(V3()), wq = M.getWorldQuaternion(new THREE.Quaternion());
+      const o = h.pos, dir = V3(0, 0, -1).applyQuaternion(h.q), n = V3(0, 0, 1).applyQuaternion(wq), den = dir.dot(n);
+      if (Math.abs(den) > 1e-4) { const t = wp.clone().sub(o).dot(n) / den; if (t > 0 && t < 2) { const lp = M.worldToLocal(o.clone().addScaledVector(dir, t)); hover = Math.abs(lp.x) < 0.075 && Math.abs(lp.y) < 0.04; } }
+      // ou toucher le bouton directement avec la main de tir
+      if (!hover && h.pos.distanceTo(wp) < 0.05) hover = true;
+    }
+    if (hover !== this.hover) { this.hover = hover; this.draw(); if (hover) Input.pulse('main', 0.2, 20); }
+    if (hover) { Tuto.block = true; if (Input.down(h, 0)) { Audio.play('click'); quitToMenu(); } }
+  },
+  draw() { const P = this.P; P.frame(this.hover ? '#50ffa0' : '#ffc23d', this.hover ? 'rgba(40,90,60,0.9)' : 'rgba(8,14,30,0.85)'); P.text('← MENU', 0.5, 0.52, 54, '#e6f6ff'); P.commit(); },
+};
 
 // ============================================================ TUTORIEL (partie 1 : manettes · partie 2 : mains · chaque étape peut être passée)
 const Tuto = {
@@ -2048,9 +2072,10 @@ const Flat = {
       #fm button{min-height:52px;font:700 17px "Chakra Petch",sans-serif;color:#06101a;background:#3fe0ff;border:0;border-radius:10px;cursor:pointer}`;
     document.head.appendChild(css);
     const fx = document.createElement('div'); fx.id = 'fx'; document.body.appendChild(fx); this.el = fx;
-    fx.innerHTML = `<div style="position:absolute;right:10px;top:8px;color:#8ea6c0;font-size:13px">${VERSION}</div>` + '<div class="cross"></div>' + (IS_MOBILE
+    fx.innerHTML = `<div class="back" style="position:absolute;left:${IS_MOBILE ? 70 : 12}px;top:12px;height:48px;padding:0 14px;border-radius:12px;background:#0d1124cc;border:2px solid #ffc23d;color:#fff;font-weight:700;font-size:16px;display:flex;align-items:center;pointer-events:auto;cursor:pointer">← MENU</div><div style="position:absolute;right:10px;top:8px;color:#8ea6c0;font-size:13px">${VERSION}</div>` + '<div class="cross"></div>' + (IS_MOBILE
       ? '<div class="look"></div><div class="joy"><i></i></div><div class="btns"><b data-k="KeyC">GRE-<br>NADE</b><b data-k="KeyX">FUMI-<br>GÈNE</b><b data-k="fire" class="fire">TIR</b><b data-k="KeyR">RECHAR-<br>GER</b><b data-k="Digit1">ARME</b><b data-k="KeyG">BOU-<br>CLIER</b><b data-k="KeyF">PORTAIL</b><b data-k="ControlLeft">ACCROU-<br>PIR</b><b data-k="kick">PIED</b></div><div class="pause">☰</div>'
-      : '<div class="hint">Cliquez pour viser à la souris · Échap = menu</div>');
+      : '<div class="hint">Cliquez pour viser à la souris · Échap = pause · Retour arrière (⌫) = menu principal</div>');
+    const bk = fx.querySelector('.back'); bk.addEventListener('click', e => { e.stopPropagation(); quitToMenu(); }); bk.addEventListener('touchend', e => { e.preventDefault(); quitToMenu(); });
     const m = document.createElement('div'); m.id = 'fm'; m.innerHTML = '<div><h2></h2><p></p><div class="g"></div></div>'; document.body.appendChild(m); this.menuEl = m;
     const d = Input.desk, cv = World.renderer.domElement;
     if (IS_MOBILE) {
@@ -2082,7 +2107,7 @@ const Flat = {
       addEventListener('mousemove', e => { if (document.pointerLockElement === cv) { d.yaw -= e.movementX * 0.0025; d.pitch = clamp(d.pitch - e.movementY * 0.0025, -1.3, 1.3); } });
     }
   },
-  pause() { HUDX.openMenu('PAUSE', 'La partie continue pendant la pause', [{ label: 'REPRENDRE', cb: () => HUDX.closeMenu() }, { label: 'QUITTER', cb: quitToMenu }]); },
+  pause() { HUDX.openMenu('PAUSE', 'La partie continue pendant la pause', [{ label: 'REPRENDRE', cb: () => HUDX.closeMenu() }, { label: '← MENU PRINCIPAL', cb: quitToMenu }]); },
   menu(title, sub, buttons) {
     if (document.pointerLockElement) document.exitPointerLock();
     const m = this.menuEl; m.querySelector('h2').textContent = title + '  ·  ' + VERSION; m.querySelector('p').textContent = sub || '';
@@ -2113,7 +2138,7 @@ function step(t, frame) {
   Input.update(dt, frame); try { Body.update(frame, dt); } catch (e) { console.error(e); }
   if (Setup.active) Setup.update(frame);
   else if (Match.started) {
-    updateMyPose(); try { Tuto.update(dt); } catch (e) { console.error(e); } Local.update(dt); Zone.update(dt);
+    updateMyPose(); try { Tuto.update(dt); MenuBtn.update(); } catch (e) { console.error(e); } Local.update(dt); Zone.update(dt);
     if (G.isHost) Host.tick(dt);
     Net.tick(); Client.update(dt); try { Kick.update(); } catch (e) { console.error(e); }
   }
@@ -2193,4 +2218,4 @@ UI.ovB.onclick = () => location.reload();
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body, Tuto, Kick, Client };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body, Tuto, Kick, Client, MenuBtn };
