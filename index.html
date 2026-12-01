@@ -77,6 +77,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
  <div class="grid" style="margin-top:18px">
   <div class="card"><h2>Entraînement contre l'IA</h2>
    <div class="seg" id="diff"></div>
+   <button class="btn amb" id="bTuto">TUTORIEL (COMMENT JOUER)</button>
    <button class="btn" id="bSolo">JOUER CONTRE L'IA</button>
    <p class="note">Arène générée : cubes, prismes, colonnes, hexagones, barricades.</p></div>
   <div class="card"><h2>Avec un ami</h2>
@@ -105,6 +106,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
    <tr><td>Grip main libre sur l'arrière de l'arme</td><td>Tirer vers vous pour armer (ou pomper)</td></tr>
    <tr><td>X / A main libre</td><td>Maintenir : une barre courbe montre où la grenade va tomber · relâcher : elle suit exactement la barre</td></tr>
    <tr><td>Y / B main libre</td><td>Pareil avec un fumigène</td></tr>
+   <tr><td>Pied</td><td>Avancer d'un pas sur une grenade au sol : elle est renvoyée vers l'adversaire (PC : V · téléphone : PIED)</td></tr>
    <tr><td>Gâchette main libre</td><td>Bouclier énergétique</td></tr>
    <tr><td>Joystick main libre cliqué</td><td>Refermer le portail 6 s (1 fois par manche)</td></tr>
    <tr><td>Avec les mains (sans manettes)</td><td>Posez les manettes : le casque suit vos mains. Pincer pouce + index = gâchette · pouce + majeur = grip (gomme) · pouce + annulaire = A/X (arme suivante, grenade) · pouce + auriculaire = B/Y (recharger, annuler, fumigène) · index + majeur ensemble = fermer le portail. Visez avec la main.</td></tr>
@@ -119,6 +121,6 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
 <div id="overlay"><div><h2 id="ovT">Chargement…</h2><p id="ovP" class="note"></p><button class="btn ghost" id="ovB" style="display:none">RETOUR</button></div></div>
 <div id="deskHelp">Clic = viser à la souris · ZQSD/WASD bouger · clic gauche tirer · R recharger · 1 arme suivante · C maintenu = viser la grenade, relâcher = lancer · X fumigène · G bouclier · F portail · Ctrl accroupi · Échap menu</div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script type="module" src="game.js?v=20"></script>
+<script type="module" src="game.js?v=21"></script>
 </body>
 </html>

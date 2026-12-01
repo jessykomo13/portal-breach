@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v20';
+const VERSION = 'v21';
 const CHANGES = [
+  ['v21', 'Tutoriel (manettes puis mains, étapes à passer) · coup de pied dans les grenades · coudes qui suivent le poignet · nouveaux pas des pieds · main autour de la manette'],
   ['v20', 'Corps entier : bras, jambes, pieds (réels sur Meta si dispo, estimés sinon) · mains visibles même avec les manettes · point devant la manette supprimé'],
   ['v19', 'Manettes prioritaires : les mains se coupent dès qu\'une manette est active · réglage (position + rotation) des mains'],
   ['v18', 'Main entière affichée (doigts) · position = paume, direction = poignet : ouvrir/fermer la main ne bouge plus la visée'],
@@ -480,7 +481,7 @@ const Input = {
         if (!pose && x.targetRaySpace && x.targetRayMode !== 'gaze' && x.targetRayMode !== 'screen') { pose = frame.getPose(x.targetRaySpace, ref); if (pose) via = 'rayon'; }
         if (!pose && x.gripSpace) { pose = frame.getPose(x.gripSpace, ref); if (pose) via = 'grip'; }
         h.via = via; h.mode = x.targetRayMode;
-        h.gpos = null; if (!x.hand && x.gripSpace) { const gp = frame.getPose(x.gripSpace, ref); if (gp) h.gpos = V3(gp.transform.position.x, gp.transform.position.y, gp.transform.position.z); }
+        h.gpos = null; if (!x.hand && x.gripSpace) { const gp = frame.getPose(x.gripSpace, ref); if (gp) { h.gpos = V3(gp.transform.position.x, gp.transform.position.y, gp.transform.position.z); const o = gp.transform.orientation; h.gq = (h.gq || new THREE.Quaternion()).set(o.x, o.y, o.z, o.w); } }
         if (pose) { const p = pose.transform.position, o = pose.transform.orientation; h.pos.set(p.x, p.y, p.z); h.q.set(o.x, o.y, o.z, o.w); if (x.hand) this.applyCal(h.pos, h.q); h.seen = now(); h.tracked = true; } else h.tracked = false;
       }
     }
@@ -490,9 +491,15 @@ const Input = {
       const seen = new Set();
       for (const x of session.inputSources) if (x.hand && x.hand.get) {
         const side = x.handedness === 'left' ? 'left' : 'right'; if (seen.has(side)) continue; seen.add(side);
-        const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {}); this.skeleton(sk, x.hand, frame, ref); this.handPos[side] = sk.palm;
+        const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {}); this.skeleton(sk, x.hand, frame, ref); if (sk.wrist && sk.fresh) this.handPos[side] = { palm: sk.palm, wrist: sk.wrist, q: sk.wq };
       }
-      for (const side of ['left', 'right']) { const sk = this.skel?.[side]; if (sk && sk.sk) sk.sk.joints.visible = sk.sk.bones.visible = seen.has(side); }
+      for (const side of ['left', 'right']) {
+        const real = seen.has(side) && this.handPos[side], h = this.hands[side];
+        const sk = (this.skel = this.skel || {})[side] || (this.skel[side] = {});
+        if (!real && h && h.gpos && h.gq && !h.src.hand) { this.fist(sk, h.gpos, h.gq, side); this.handPos[side] = null; }
+        else if (sk.sk && !real) sk.sk.joints.visible = sk.sk.bones.visible = false;
+        else if (sk.sk) sk.sk.joints.visible = sk.sk.bones.visible = true;
+      }
     }
     const st = {};
     for (const side of ['left', 'right']) {
@@ -536,9 +543,10 @@ const Input = {
       const bones = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(24 * 2 * 3), 3)), new THREE.LineBasicMaterial({ color: 0x3fe0ff, transparent: true, opacity: 0.9, depthTest: false })); bones.frustumCulled = false; bones.renderOrder = 44;
       World.scene.add(joints, bones); h.sk = { joints, bones };
     }
-    const pos = {}, mtx = new THREE.Matrix4(), q = new THREE.Quaternion(); let i = 0;
+    const pos = {}, mtx = new THREE.Matrix4(), q = new THREE.Quaternion(); let i = 0; h.fresh = false;
     for (const [name, j] of hand.entries ? hand.entries() : []) {
       const p = frame.getJointPose(j, ref); if (!p) continue;
+      if (name === 'wrist') { const o = p.transform.orientation; h.wq = (h.wq || new THREE.Quaternion()).set(o.x, o.y, o.z, o.w); this.applyCal(V3(), h.wq); h.fresh = true; }
       const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); this.applyCal(v); pos[name] = v;
       const r = Math.max(0.004, (p.radius || 0.008) * 0.7); mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i++, mtx);
     }
@@ -546,8 +554,31 @@ const Input = {
     const a = h.sk.bones.geometry.attributes.position; let n = 0;
     for (const f of F) { const c = chain(f); for (let k = 0; k + 1 < c.length; k++) { const p0 = pos[c[k]], p1 = pos[c[k + 1]]; if (p0 && p1 && n < 48) { a.array.set(p0.toArray(), n * 3); a.array.set(p1.toArray(), n * 3 + 3); n += 2; } } }
     a.needsUpdate = true; h.sk.bones.geometry.setDrawRange(0, n);
-    if (pos.wrist) { const k = pos['middle-finger-phalanx-proximal'] || pos.wrist; h.palm = pos.wrist.clone().lerp(k, 0.5); }
+    if (pos.wrist) { const k = pos['middle-finger-phalanx-proximal'] || pos.wrist; h.palm = pos.wrist.clone().lerp(k, 0.5); h.wrist = pos.wrist.clone(); }
     const pinch = pos['thumb-tip'] && pos['index-finger-tip'] && pos['thumb-tip'].distanceTo(pos['index-finger-tip']) < 0.02; h.sk.joints.material.color.setHex(pinch ? 0x80ffb0 : 0x9fe8ff);
+  },
+  // Main refermée autour de la manette (quand le casque ne suit plus la vraie main) — repère de la poignée WebXR
+  fist(h, gpos, gq, side) {
+    if (!h.sk) this.skeleton(h, { entries: () => [] }, null, null);
+    if (!h.fistPts) {
+      const m = side === 'left' ? -1 : 1, P = [], B = [], a = (x, y, z) => (P.push(V3(x * m, y, z)), P.length - 1);
+      const wrist = a(0.035, -0.01, 0.085), ring = (r, th, z) => a(r * Math.cos(th), r * Math.sin(th), z);
+      // 4 doigts enroulés autour de la poignée (axe Z), empilés le long de celle-ci ; paume côté +X
+      for (let f = 0; f < 4; f++) {
+        const z = 0.02 - f * 0.021, r = 0.032 - f * 0.002; let prev = ring(r + 0.008, 1.0, z + 0.015); B.push([wrist, prev]);
+        for (const th of [0.3, -0.6, -1.5, -2.3]) { const k = ring(r, th, z); B.push([prev, k]); prev = k; }
+      }
+      // pouce : de la base de la paume vers le dessus de la poignée
+      let t = ring(0.04, 1.2, 0.05); B.push([wrist, t]); for (const [th, z] of [[1.7, 0.03], [2.2, 0.012], [2.6, -0.002]]) { const k = ring(0.034, th, z); B.push([t, k]); t = k; }
+      h.fistPts = P; h.fistB = B;
+    }
+    const W = h.fistPts.map(p => p.clone().applyQuaternion(gq).add(gpos)), mtx = new THREE.Matrix4(), q = new THREE.Quaternion();
+    W.forEach((v, i) => { const r = i === 0 ? 0.012 : 0.007; mtx.compose(v, q, V3(r, r, r)); if (i < 26) h.sk.joints.setMatrixAt(i, mtx); });
+    h.sk.joints.count = Math.min(26, W.length); h.sk.joints.instanceMatrix.needsUpdate = true;
+    const a = h.sk.bones.geometry.attributes.position; let n = 0;
+    for (const [i, j] of h.fistB) if (n < 48) { a.array.set(W[i].toArray(), n * 3); a.array.set(W[j].toArray(), n * 3 + 3); n += 2; }
+    a.needsUpdate = true; h.sk.bones.geometry.setDrawRange(0, n);
+    h.sk.joints.material.color.setHex(0x9fe8ff); h.sk.joints.visible = h.sk.bones.visible = true;
   },
   // Lueur autour de chaque main + laser (la « tige ») pour voir où l'on vise
   viz(side, h) {
@@ -573,6 +604,7 @@ const qToArena = q => World.arena.getWorldQuaternion(new THREE.Quaternion()).inv
 
 // ============================================================ JOUEUR LOCAL (armes, rechargement manuel, gadgets)
 const Local = {
+  stats: { fire: 0, frag: 0, smoke: 0, med: 0, seal: 0, kicks: 0, reloads: 0, cycles: 0, shieldT: 0 },
   items: [], idx: 0, cur: null, model: null, ammo: {}, nextFire: 0, recoil: 0, held: null, rack: null, shieldUp: false,
   mount: new THREE.Group(), offMount: new THREE.Group(), ghost: null, laser: null,
   init() {
@@ -615,13 +647,14 @@ const Local = {
     this.recoil = Math.max(0, this.recoil - dt * 60);
     this.model.rotation.x = this.recoil * Math.PI / 180; this.model.position.z = this.recoil * 0.002;
     this.mount.visible = me.alive && !Setup.active;
-    if (!me.alive || Setup.active || HUDX.menuOpen) { this.shieldUp = false; return; }
-    if (Input.down(main, 4) || (main.axes && Math.abs(main.axes[2] || 0) > 0.7 && !this.stickLatch)) { this.cycle(); this.stickLatch = true; }
+    if (!me.alive || Setup.active || HUDX.menuOpen || Tuto.block) { this.shieldUp = false; if (Tuto.block) this.hideArc(); return; }
+    if (Input.down(main, 4) || (main.axes && Math.abs(main.axes[2] || 0) > 0.7 && !this.stickLatch)) { this.cycle(); this.stickLatch = true; this.stats.cycles++; }
     if (main.axes && Math.abs(main.axes[2] || 0) < 0.3) this.stickLatch = false;
     const W = WEAPONS[this.cur];
     if (W) this.gun(W, main, off); else this.gadget(main);
     this.shieldUp = !!(off && Input.held(off, 0) && me.shield > 1 && !this.held);
     if (off && Input.down(off, 0) && this.shieldUp) Audio.play('shield', null, 0.4);
+    if (this.shieldUp) this.stats.shieldT += dt;
     if (off && Input.down(off, 3)) Net.act({ t: 'seal' });
     // Lancer rapide sans changer d'arme : X/A main libre = grenade, Y/B main libre = fumigène
     // X / Y maintenu = barre de visée, relâché = lancer sur la trajectoire affichée
@@ -672,7 +705,7 @@ const Local = {
     const want = W.auto ? Input.held(main, 0) : Input.down(main, 0);
     if (want && now() >= this.nextFire) { if (a.chambered) this.fire(W, a); else if (Input.down(main, 0)) Audio.play('empty', null, 0.6); }
     if (this.reloadAt && now() >= this.reloadAt) { this.reloadAt = 0; this.autoReload(W, a); Input.pulse('main', 0.6, 60); }
-    if ((Input.down(main, 5) || Input.down(main, 3) || (Input.down(main, 0) && !a.chambered)) && !this.reloadAt && a.reserve > 0 && (a.mag < W.mag || !a.chambered)) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); }
+    if ((Input.down(main, 5) || Input.down(main, 3) || (Input.down(main, 0) && !a.chambered)) && !this.reloadAt && a.reserve > 0 && (a.mag < W.mag || !a.chambered)) { this.reloadAt = now() + (W.shells ? 1.6 : 1.2); if (P.mag) P.mag.visible = false; Audio.play('magout'); Input.pulse('main', 0.3, 50); this.stats.reloads++; }
     if (this.reloadAt) return;
     if (!off) return;
     const offPos = off.pos, hip = this.hip();
@@ -824,6 +857,7 @@ function updateShieldPos(p) { p.shieldPos.copy(p.lh).add(V3(0, 0.05, -0.12).appl
 const Host = {
   handle(side, m) {
     const p = G.players[side]; if (!p) return;
+    if (G.tuto && (m.t === 'zone' || (side === 1 && (m.t === 'fire' || m.t === 'nade')))) return; // tuto : l'IA ne tire pas, pas de défaite
     if (m.t === 'pose') applyPose(p, m.p);
     else if (m.t === 'room') { if (!m.L.stylized) m.L.obs = sanitizeObstacles(m.L.obs, m.L.floor); G.layouts[side] = m.L; (G.baseObs = G.baseObs || [])[side] = m.L.obs.slice(); emit({ t: 'room', side, L: m.L }); }
     else if (m.t === 'ghost') { const L = G.layouts[side]; if (L) { const i = L.obs.findIndex(o => Math.hypot(o.x - m.x, o.z - m.z) < 0.05); if (i >= 0) { L.obs.splice(i, 1); G.layouts[side] = { ...L, obs: [...L.obs] }; emit({ t: 'room', side, L: G.layouts[side] }); } } }
@@ -833,11 +867,19 @@ const Host = {
     else if (m.t === 'med') { if (p.med > 0 && p.alive && p.hp < MAXHP) { p.med--; p.hp = Math.min(MAXHP, p.hp + 45); emit({ t: 'heal', s: side }); } }
     else if (m.t === 'seal') { if (G.phase === 'combat' && G.portalOpen && !G.sealUsed[side]) { G.sealUsed[side] = true; this.closePortal(SEAL_TIME); } }
     else if (m.t === 'zone') { if (m.portal && (G.phase === 'combat' || G.phase === 'prep')) { p.hp = 0; p.alive = false; this.endRound(1 - side, 'Portail traversé'); } else if (!m.portal && G.phase === 'combat') this.endRound(1 - side, 'Sortie de zone'); }
+    else if (m.t === 'kick') {
+      const g = G.grenades.find(x => x.id === m.id);
+      if (g && p.alive && g.p.y < 0.5 && Math.sign(g.p.z) === SIDE_SIGN(side) && Math.hypot(g.p.x - p.head.x, g.p.z - p.head.z) < 1.5 && !(g.kickT > now())) {
+        g.v.set(...m.v).clampLength(0, 14); g.p.y = Math.max(g.p.y, 0.08); g.kickT = now() + 0.3; g.fuse = Math.max(g.t + 1.6, Math.min(g.fuse, g.t + 2.5)); g.src = side;
+        emit({ t: 'kicked', p: g.p.toArray() });
+      }
+    }
     else if (m.t === 'prim') p.item = m.w;
     else if (m.t === 'rematch' && side === 0 && G.phase === 'over') { G.scores = [0, 0]; G.round = 0; this.startPrep(); }
   },
   damage(s, amount, from, src, head) {
     const p = G.players[s]; if (!p || !p.alive || G.phase !== 'combat') return;
+    if (G.tuto) { if (s === G.side) return; p.hp = Math.max(0, p.hp - amount); emit({ t: 'hurt', s, from: from.toArray(), d: amount }); if (src !== s) emit({ t: 'hit', s: src, head }); if (p.hp <= 0) { p.hp = MAXHP; emit({ t: 'dead', s }); } return; }
     p.hp = Math.max(0, p.hp - amount); emit({ t: 'hurt', s, from: from.toArray(), d: amount });
     if (src !== s) emit({ t: 'hit', s: src, head });
     if (p.hp <= 0) { p.alive = false; emit({ t: 'dead', s }); this.endRound(1 - s, 'Élimination'); }
@@ -853,12 +895,19 @@ const Host = {
     if (G.bot) G.bot.reset();
   },
   endRound(winner, reason) {
+    if (G.tuto) return;
     if (G.phase !== 'combat' && G.phase !== 'prep') return;
     if (winner === 0 || winner === 1) G.scores[winner]++;
     G.lastWinner = winner; G.lastReason = reason; G.portalOpen = false; G.phase = 'end'; G.phaseEnd = now() + ROUNDEND;
   },
   tick(dt) {
     const t = now();
+    if (G.tuto && G.phase !== 'wait') { // tuto : combat permanent, munitions et gadgets infinis
+      if (G.phase !== 'combat') { G.phase = 'combat'; G.portalOpen = true; }
+      G.phaseEnd = t + 600; G.sealUsed[G.side] = false;
+      const me = G.players[G.side]; if (me) { me.frag = Math.max(me.frag, 1); me.smoke = Math.max(me.smoke, 1); me.med = Math.max(me.med, 1); }
+      for (const a of Object.values(Local.ammo)) a.reserve = Math.max(a.reserve, 3);
+    }
     if (G.phase === 'wait' && G.layouts[0] && G.layouts[1] && G.players[0] && G.players[1]) this.startPrep();
     else if (G.phase === 'prep' && t >= G.phaseEnd) { G.phase = 'combat'; G.phaseEnd = t + COMBAT; G.portalOpen = true; }
     else if (G.phase === 'combat') {
@@ -880,7 +929,18 @@ const Host = {
         }
       }
     }
-    if (G.bot) G.bot.update(dt);
+    if (G.bot) { G.bot.update(dt); if (!G.tuto) this.botKick(); }
+  },
+  // l'IA renvoie parfois du pied les grenades qui arrivent à ses pieds
+  botKick() {
+    const b = G.bot, foe = G.players[0]; if (!b || !foe || !G.players[1]?.alive) return;
+    for (const g of G.grenades) {
+      if (g.botTry || g.p.z <= 0 || g.p.y > 0.3 || g.src === 1) continue;
+      if (Math.hypot(g.p.x - b.pos[0], g.p.z - b.pos[1]) > 0.9) continue;
+      g.botTry = true; if (Math.random() > 0.15 + b.pr.nade * 1.5) continue;
+      g.v.copy(kickVel(g.p, V3(foe.head.x + (Math.random() - 0.5) * 1.2, 0, foe.head.z + (Math.random() - 0.5) * 1.2))); g.p.y = 0.08; g.src = 1; g.fuse = Math.max(g.t + 1.6, Math.min(g.fuse, g.t + 2.5));
+      emit({ t: 'kicked', p: g.p.toArray() });
+    }
   },
   stepNade(g, dt) { const n = Math.ceil(dt / NADE_DT); for (let i = 0; i < n; i++) this.stepNade1(g, dt / n); },
   stepNade1(g, dt) {
@@ -891,7 +951,8 @@ const Host = {
       const [lx, ly, lz] = Phys.toLocal(b, g.p.x, g.p.y, g.p.z), px = b.hx + r - Math.abs(lx), py = b.hy + r - Math.abs(ly), pz = b.hz + r - Math.abs(lz);
       if (px > 0 && py > 0 && pz > 0) {
         const vx = g.v.x * b.c - g.v.z * b.s, vz = g.v.x * b.s + g.v.z * b.c; let nvx = vx, nvz = vz, nlx = lx, nly = ly, nlz = lz;
-        if (px < py && px < pz) { nlx += Math.sign(lx) * px; nvx = -vx * 0.4; } else if (py < pz) { nly += Math.sign(ly) * py; g.v.y = -g.v.y * 0.4; } else { nlz += Math.sign(lz) * pz; nvz = -vz * 0.4; }
+        const floorBox = ly < 0 && b.y - b.hy < r + 0.01; // jamais repoussée sous le sol
+        if ((px < py || floorBox) && px < pz) { nlx += Math.sign(lx) * px; nvx = -vx * 0.4; } else if (py < pz && !floorBox) { nly += Math.sign(ly) * py; g.v.y = -g.v.y * 0.4; } else { nlz += Math.sign(lz) * pz; nvz = -vz * 0.4; }
         g.p.set(b.x + nlx * b.c + nlz * b.s, b.y + nly, b.z - nlx * b.s + nlz * b.c);
         g.v.x = nvx * b.c + nvz * b.s; g.v.z = -nvx * b.s + nvz * b.c;
       }
@@ -922,6 +983,7 @@ const Client = {
       case 'heal': Audio.play('heal', G.players[ev.s]?.head, 0.8); break;
       case 'respawn': Local.resetAmmo(); break;
       case 'bars': this.syncBars(ev.b); break;
+      case 'kicked': Audio.play('shell', V3(...ev.p), 1); FX.burst(V3(...ev.p), 0xffa040, 14, 1.5, 0.3); break;
     }
   },
   applyState(st) { // invité uniquement
@@ -977,7 +1039,7 @@ const Client = {
 const Net = {
   peer: null, conn: null, code: null, lastPose: 0, lastState: 0,
   send(m) { if (this.conn && this.conn.open) try { this.conn.send(m); } catch { } },
-  act(m) { if (G.isHost) Host.handle(G.side, m); else this.send(m); },
+  act(m) { const S = Local.stats; if (S) { const k = m.t === 'nade' ? m.type : m.t; if (k in S) S[k]++; } if (G.isHost) Host.handle(G.side, m); else this.send(m); },
   makeCode() { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 6; i++) c += A[Math.floor(Math.random() * A.length)]; return c; },
   id: c => 'portalbreach-v1-' + c,
   hostAs(code) {
@@ -1256,7 +1318,7 @@ const HUDX = {
     B.frame(open ? '#ff4455' : '#3fe0ff');
     B.text(String(G.scores[G.side]), 0.1, 0.5, 64, G.side === 0 ? '#3fe0ff' : '#ff3d9a'); B.text(String(G.scores[1 - G.side]), 0.9, 0.5, 64, G.side === 0 ? '#ff3d9a' : '#3fe0ff');
     B.text('MANCHE ' + Math.max(1, G.round), 0.5, 0.22, 24, '#8ea6c0', 'center', 500); B.text(`${mm}:${ss}`, 0.5, 0.52, 52);
-    const label = { setup: 'CONFIGURATION DE LA PIÈCE', wait: G.mode === 'solo' ? 'GÉNÉRATION DE L\'ARÈNE' : 'EN ATTENTE DE L\'ADVERSAIRE' + (Net.code && !Net.code.startsWith('PUB') ? ' · CODE ' + Net.code : ''), prep: 'PRÉPARATION · PORTAIL FERMÉ', combat: open ? 'COMBAT · PORTAIL OUVERT' : 'PORTAIL FERMÉ · RÉORGANISEZ-VOUS', end: 'FIN DE MANCHE', over: 'FIN DE PARTIE' }[G.phase] || '';
+    const label = { setup: 'CONFIGURATION DE LA PIÈCE', wait: G.mode !== 'create' && G.mode !== 'join' && G.mode !== 'public' ? 'GÉNÉRATION DE L\'ARÈNE' : 'EN ATTENTE DE L\'ADVERSAIRE' + (Net.code && !Net.code.startsWith('PUB') ? ' · CODE ' + Net.code : ''), prep: 'PRÉPARATION · PORTAIL FERMÉ', combat: open ? 'COMBAT · PORTAIL OUVERT' : 'PORTAIL FERMÉ · RÉORGANISEZ-VOUS', end: 'FIN DE MANCHE', over: 'FIN DE PARTIE' }[G.phase] || '';
     B.text(G.phase === 'setup' && this.diag ? this.diag.slice(0, 60) : label, 0.5, 0.83, G.phase === 'setup' ? 17 : 22, '#ffc23d', 'center', 600); B.text(VERSION, 0.97, 0.12, 18, '#8ea6c0', 'right', 600); B.commit();
     if (!G.desktop && (this.diagT = (this.diagT || 0) - 0.2) <= 0) { this.diagT = 2; this.diag = Input.describe(); }
     if (me) {
@@ -1613,7 +1675,7 @@ const Setup = {
     const before = this.local.obs.length; this.local.obs = sanitizeObstacles(this.local.obs, this.local.floor);
     prefs.set('room', toRelative(this.local));
     this.active = false; World.scene.remove(this.group, this.laser, this.ghost, this.floorMesh); HUDX.closeMenu(); this.clearScanPreview();
-    HUDX.msg('CONNEXION…', (before > this.local.obs.length ? 'Trop de meubles : ' + (before - this.local.obs.length) + ' retirés (anti-triche). ' : '') + (G.mode === 'solo' ? '' : 'Mise en relation…'), 4, '#ffc23d');
+    HUDX.msg('CONNEXION…', (before > this.local.obs.length ? 'Trop de meubles : ' + (before - this.local.obs.length) + ' retirés (anti-triche). ' : '') + (G.mode === 'solo' || G.mode === 'tuto' ? '' : 'Mise en relation…'), 4, '#ffc23d');
     G.netReady.then(() => Match.begin(this.local)).catch(() => { });
   },
 };
@@ -1631,10 +1693,10 @@ const Match = {
     G.players[G.side].item = Local.cur;
     if (G.isHost) {
       Host.handle(0, { t: 'room', L: mine });
-      if (G.mode === 'solo') {
+      if (G.mode === 'solo' || G.mode === 'tuto') {
         G.players[1] = newPlayer(1, true); const L = genArena((Math.random() * 1e9) | 0); G.layouts[1] = L; emit({ t: 'room', side: 1, L });
         G.bot = new Bot(L, difficulty);
-        HUDX.msg('ENTRAÎNEMENT', 'IA : ' + PROFILES[difficulty].name, 3, '#ffc23d');
+        if (G.tuto) Tuto.start(); else HUDX.msg('ENTRAÎNEMENT', 'IA : ' + PROFILES[difficulty].name, 3, '#ffc23d');
       } else HUDX.msg(G.mode === 'public' ? 'SALON PUBLIC OUVERT' : 'PARTIE CRÉÉE', G.mode === 'public' ? 'En attente d\'un adversaire…' : 'Code à donner à votre ami : ' + Net.code, 8, '#ffc23d');
     } else Net.act({ t: 'room', L: mine });
   },
@@ -1666,62 +1728,299 @@ function updateMyPose() {
   me.item = Local.cur; me.shieldUp = Local.shieldUp; updateShieldPos(me);
 }
 
+// ============================================================ TUTORIEL (partie 1 : manettes · partie 2 : mains · chaque étape peut être passée)
+const Tuto = {
+  on: false, part: 0, i: 0, block: false, P: null, el: null, base: null, t0: 0, hover: -1, yaw: 0, done: false,
+  parts() { return G.desktop ? [IS_MOBILE ? 'mobile' : 'desk'] : ['pads', 'hands']; },
+  steps: [
+    { id: 'intro', title: 'PRÊT ?', auto: 4,
+      pads: 'Prends tes deux manettes. Vise ce panneau avec le rayon et appuie sur la gâchette pour les boutons.',
+      hands: 'Pose les manettes et montre tes mains devant le casque. Pince pouce + index en visant un bouton pour cliquer.',
+      desk: 'Souris pour viser (cliquez dans la fenêtre), ZQSD/WASD pour bouger.', mobile: 'Joystick à gauche pour bouger, glisse à droite pour viser.',
+      check: T => T.part === 'pads' ? Input.usingPads : T.part === 'hands' ? !!Input.state?.main?.isHand : true },
+    { id: 'fire', title: 'TIRER (3 fois)', need: 3,
+      pads: 'Gâchette de la main de tir. Vise l\'adversaire à travers le portail.', hands: 'Pince pouce + index de la main de tir.',
+      desk: 'Clic gauche.', mobile: 'Bouton TIR.' },
+    { id: 'reloads', title: 'RECHARGER', need: 1,
+      pads: 'Bouton B / Y de la main de tir, ou clic du joystick. (À vide : la gâchette recharge aussi.)', hands: 'Pince pouce + auriculaire (petit doigt) de la main de tir.',
+      desk: 'Touche R.', mobile: 'Bouton RECHARGER.' },
+    { id: 'cycles', title: 'CHANGER D\'ARME', need: 1,
+      pads: 'Bouton A / X de la main de tir, ou joystick vers la gauche ou la droite.', hands: 'Pince pouce + annulaire de la main de tir.',
+      desk: 'Touche 1.', mobile: 'Bouton ARME.' },
+    { id: 'shieldT', title: 'BOUCLIER', need: 0.4,
+      pads: 'Maintiens la gâchette de la main libre : le bouclier se lève devant ta main.', hands: 'Maintiens la pince pouce + index de la main libre.',
+      desk: 'Maintiens G.', mobile: 'Maintiens BOUCLIER.' },
+    { id: 'frag', title: 'GRENADE', need: 1,
+      pads: 'Maintiens X / A de la main libre : la barre orange montre où elle tombe. Relâche pour lancer.', hands: 'Maintiens la pince pouce + annulaire de la main libre, vise avec la main de tir, relâche.',
+      desk: 'Maintiens C, vise, relâche.', mobile: 'Maintiens GRENADE, vise, relâche.' },
+    { id: 'smoke', title: 'FUMIGÈNE', need: 1,
+      pads: 'Maintiens Y / B de la main libre, relâche pour lancer.', hands: 'Maintiens la pince pouce + auriculaire de la main libre, relâche.',
+      desk: 'Maintiens X, relâche.', mobile: 'Maintiens FUMIGÈNE, relâche.' },
+    { id: 'kicks', title: 'COUP DE PIED', need: 1, kick: true,
+      pads: 'Une grenade (inoffensive ici) est au sol devant toi. Avance d\'un pas vers elle : ton pied la renvoie vers l\'adversaire.', hands: 'Même chose sans manettes : avance d\'un pas sur la grenade.',
+      desk: 'Approche-toi de la grenade et appuie sur V.', mobile: 'Approche-toi de la grenade et appuie sur PIED.' },
+    { id: 'med', title: 'SOIN', need: 1, hurt: true,
+      pads: 'Change d\'arme (A / X) jusqu\'au KIT DE SOIN, approche-le de ta tête, gâchette.', hands: 'Pince annulaire (main de tir) jusqu\'au KIT DE SOIN, approche-le de ta tête, pince index.',
+      desk: 'Touche 1 jusqu\'au KIT DE SOIN, puis clic gauche.', mobile: 'ARME jusqu\'au KIT DE SOIN, puis TIR.' },
+    { id: 'seal', title: 'FERMER LE PORTAIL', need: 1,
+      pads: 'Clic du joystick de la main libre : le portail se ferme 6 s (une fois par manche).', hands: 'Pince pouce + index + majeur ensemble, main libre.',
+      desk: 'Touche F.', mobile: 'Bouton PORTAIL.' },
+    { id: 'rules', title: 'RÈGLE D\'OR', auto: 7,
+      all: 'Balles et grenades traversent le portail, toi JAMAIS : le traverser = mort. Reste dans ta zone. 4 manches gagnantes.' },
+  ],
+  start() {
+    this.on = true; this.part = 0; this.i = 0; this.enter();
+    if (G.desktop) this.dom();
+    else { this.P = new Panel(0.78, 0.46, 900); World.scene.add(this.P.mesh); }
+  },
+  get step() { return this.steps[this.i]; },
+  get mode() { return this.parts()[this.part]; },
+  enter() {
+    const st = this.step; this.base = { ...Local.stats }; this.t0 = now(); this.ok = 0; this.key = '';
+    if (st.hurt && G.players[G.side]) G.players[G.side].hp = 55;
+    if (st.kick) this.spawnBall();
+  },
+  spawnBall() {
+    const me = G.players[G.side]; if (!me) return;
+    const f = V3(0, 0, -1).applyQuaternion(me.hq); f.y = 0; f.normalize();
+    const free = q => Zone.contains(q, 0.2) && !Phys.boxes.some(b => { const [lx, ly, lz] = Phys.toLocal(b, q.x, q.y, q.z); return Math.abs(lx) < b.hx + 0.12 && Math.abs(ly) < b.hy + 0.12 && Math.abs(lz) < b.hz + 0.12; });
+    let p = null; const r = V3(-f.z, 0, f.x);
+    for (const d of [0.55, 0.4, 0.75]) for (const [a, c] of [[1, 0], [0.7, 0.7], [0.7, -0.7], [0, 1], [0, -1], [-0.7, 0.7], [-0.7, -0.7], [-1, 0]]) { if (p) break; const q = V3(me.head.x, 0.05, me.head.z).addScaledVector(f, a * d).addScaledVector(r, c * d); if (free(q)) p = q; }
+    if (!p) p = V3(me.head.x, 0.05, me.head.z).addScaledVector(f, 0.3);
+    G.grenades.push({ id: G.nextId++, type: 'frag', p, v: V3(), t: 0, fuse: 25, src: G.side, tuto: true });
+    this.ballAt = now();
+  },
+  progress() {
+    const st = this.step; if (st.auto) return clamp((now() - this.t0) / st.auto, 0, 1) * (st.check ? (st.check(this) ? 1 : 0.5) : 1);
+    return clamp((Local.stats[st.id] - this.base[st.id]) / st.need, 0, 1);
+  },
+  next(skipPart) {
+    if (skipPart) { this.part++; this.i = 0; } else { this.i++; if (this.i >= this.steps.length) { this.part++; this.i = 0; } }
+    if (this.part >= this.parts().length) return this.finish();
+    if (this.i === 0) Audio.play('round');
+    G.grenades = G.grenades.filter(g => !g.tuto); this.enter();
+  },
+  finish() {
+    this.on = false; this.block = false; G.grenades = G.grenades.filter(g => !g.tuto);
+    if (this.P) this.P.mesh.visible = false; if (this.el) this.el.remove();
+    HUDX.openMenu('TUTO TERMINÉ', 'Bravo ! Tu connais toutes les commandes.', [
+      { label: 'JOUER CONTRE L\'IA', cb: () => { HUDX.closeMenu(); G.tuto = false; G.mode = 'solo'; G.scores = [0, 0]; G.round = 0; G.phase = 'wait'; Host.startPrep(); }, color: '#50ffa0' },
+      { label: 'CONTINUER À S\'ENTRAÎNER', cb: () => HUDX.closeMenu() },
+      { label: 'QUITTER', cb: quitToMenu }]);
+  },
+  text() { const st = this.step; return st.all || st[this.mode] || ''; },
+  update(dt) {
+    this.block = false; if (!this.on) return;
+    const st = this.step, pr = this.progress();
+    if (pr >= 1) { this.ok = this.ok || now(); if (now() - this.ok > 0.8) { Audio.play('place'); Input.pulse('main', 0.5, 60); this.next(); return; } }
+    if (st.kick && !G.grenades.some(g => g.tuto) && now() - this.ballAt > 2.5 && pr < 1) this.spawnBall();
+    if (G.desktop) return this.domUpdate(pr);
+    // panneau à gauche, qui suit la tête en douceur
+    const e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ'), d = Math.atan2(Math.sin(e.y - this.yaw), Math.cos(e.y - this.yaw));
+    if (Math.abs(d) > 0.5) this.yaw += d * (1 - Math.exp(-dt * 3));
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, this.yaw + 0.45, 0));
+    const M = this.P.mesh; M.position.copy(World.head).add(V3(0, -0.22, -0.95).applyQuaternion(q)); M.quaternion.copy(q); M.rotateX(-0.15); M.visible = !HUDX.menuOpen;
+    // pointage des boutons avec le rayon de la main de tir
+    const h = Input.state?.main; let hover = -1;
+    if (h && M.visible) {
+      const o = h.pos, dir = V3(0, 0, -1).applyQuaternion(h.q), n = V3(0, 0, 1).applyQuaternion(M.quaternion), den = dir.dot(n);
+      if (Math.abs(den) > 1e-4) { const t = M.position.clone().sub(o).dot(n) / den; if (t > 0 && t < 4) { const lp = M.worldToLocal(o.clone().addScaledVector(dir, t)), u = lp.x / this.P.w + 0.5, v = 0.5 - lp.y / this.P.h;
+        if (u > -0.03 && u < 1.03 && v > -0.03 && v < 1.03) { this.block = true; this.btns.forEach((b, i) => { const [x, y, w, bh] = b.rect; if (u > x && u < x + w && v > y && v < y + bh) hover = i; }); } } }
+      if (hover >= 0 && Input.down(h, 0)) { Audio.play('click'); this.btns[hover].cb(); return; }
+    }
+    this.draw(pr, hover);
+  },
+  get btns() { return this._b || (this._b = [{ label: 'PASSER L\'ÉTAPE', cb: () => this.next() }, { label: 'PASSER LA PARTIE', cb: () => this.next(true) }, { label: 'QUITTER LE TUTO', cb: () => this.finish() }]); },
+  draw(pr, hover) {
+    const key = this.part + ':' + this.i + ':' + Math.round(pr * 20) + ':' + hover; if (key === this.key) return; this.key = key;
+    const P = this.P, X = P.x, W = P.c.width, H = P.c.height, st = this.step, modes = this.parts();
+    P.frame(pr >= 1 ? '#50ffa0' : '#ffc23d');
+    P.text(`TUTO · PARTIE ${this.part + 1}/${modes.length} · ${this.mode === 'pads' ? 'AVEC MANETTES' : 'SANS MANETTES (MAINS)'}`, 0.5, 0.08, 26, '#8ea6c0');
+    P.text(`${this.i + 1}/${this.steps.length}  ${st.title}`, 0.5, 0.2, 46, pr >= 1 ? '#50ffa0' : '#ffc23d');
+    // texte sur plusieurs lignes
+    X.font = '600 27px "Chakra Petch", sans-serif'; const words = this.text().split(' '), lines = []; let l = '';
+    for (const w of words) { const t = l ? l + ' ' + w : w; if (X.measureText(t).width > W * 0.9) { lines.push(l); l = w; } else l = t; } if (l) lines.push(l);
+    lines.slice(0, 4).forEach((t, k) => P.text(t, 0.5, 0.34 + k * 0.085, 27, '#e6f6ff', 'center', 600));
+    P.bar(0.1, 0.68, 0.8, 0.035, pr, pr >= 1 ? '#50ffa0' : '#ffc23d', 20);
+    this.btns.forEach((b, i) => { const x = 0.04 + i * 0.32, y = 0.8, w = 0.28, bh = 0.13; b.rect = [x, y, w, bh];
+      X.fillStyle = i === hover ? 'rgba(255,194,61,0.4)' : 'rgba(255,194,61,0.1)'; X.fillRect(x * W, y * H, w * W, bh * H); X.strokeStyle = '#ffc23d'; X.lineWidth = 3; X.strokeRect(x * W, y * H, w * W, bh * H);
+      P.text(b.label, x + w / 2, y + bh / 2, 22, '#e6f6ff'); });
+    P.commit();
+  },
+  dom() {
+    const el = this.el = document.createElement('div'); el.id = 'tuto';
+    el.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:30;width:min(560px,94vw);background:#0d1124ee;border:2px solid #ffc23d;border-radius:14px;padding:10px 14px;color:#e6f6ff;font-family:"Chakra Petch",sans-serif;text-align:center';
+    el.innerHTML = '<div class="h" style="font-weight:700;font-size:20px;color:#ffc23d"></div><div class="t" style="margin:6px 0;font-size:15px"></div><div style="height:8px;background:#ffffff18;border-radius:4px;overflow:hidden"><i style="display:block;height:100%;width:0;background:#ffc23d"></i></div><div style="display:flex;gap:8px;justify-content:center;margin-top:8px"><button data-a="s">PASSER L\'ÉTAPE (N)</button><button data-a="q">QUITTER LE TUTO</button></div>';
+    for (const b of el.querySelectorAll('button')) { b.style.cssText = 'font:700 14px "Chakra Petch",sans-serif;padding:8px 12px;border-radius:8px;border:0;background:#ffc23d;color:#06101a'; b.onclick = e => { e.stopPropagation(); b.dataset.a === 's' ? this.next() : this.finish(); }; }
+    document.body.appendChild(el);
+  },
+  domUpdate(pr) {
+    const el = this.el; if (!el) return; const st = this.step;
+    if (Input.desk.keys.KeyN) { Input.desk.keys.KeyN = false; return this.next(); }
+    el.querySelector('.h').textContent = `TUTO ${this.i + 1}/${this.steps.length} · ${st.title}`; el.querySelector('.t').textContent = this.text();
+    el.querySelector('i').style.width = Math.round(pr * 100) + '%'; el.querySelector('i').style.background = pr >= 1 ? '#50ffa0' : '#ffc23d';
+  },
+};
+
 // ============================================================ CORPS ENTIER (bras, jambes, pieds)
 // Meta : vraies articulations si le navigateur expose le suivi du corps (« body-tracking »).
 // Sinon : corps estimé à partir de la tête et des mains (bras par cinématique inverse, jambes et pieds posés au sol).
 const Body = {
-  on: prefs.get('body', true), feet: null, j: null, l: null, real: false,
+  on: prefs.get('body', true), j: null, l: null, real: false, H0: 0, yaw: null, feet: null, last: 0, feetW: [],
   init() {
     if (this.j) return;
-    this.j = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffb060, transparent: true, opacity: 0.8, depthTest: false }), 40); this.j.frustumCulled = false; this.j.renderOrder = 43;
-    this.l = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(80 * 3), 3)), new THREE.LineBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.7, depthTest: false })); this.l.frustumCulled = false; this.l.renderOrder = 42;
+    this.j = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffb060, transparent: true, opacity: 0.8, depthTest: false }), 48); this.j.frustumCulled = false; this.j.renderOrder = 43;
+    this.l = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(100 * 3), 3)), new THREE.LineBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.7, depthTest: false })); this.l.frustumCulled = false; this.l.renderOrder = 42;
     World.scene.add(this.j, this.l);
   },
+  // cinématique inverse à deux os : a = racine, cible, longueurs, direction de pliage souhaitée
   ik(a, target, l1, l2, pole) {
     const d = target.clone().sub(a), len = Math.max(0.05, Math.min(d.length(), l1 + l2 - 1e-3)), dir = d.normalize();
     const x = (l1 * l1 - l2 * l2 + len * len) / (2 * len), h = Math.sqrt(Math.max(0, l1 * l1 - x * x));
-    const side = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+    let side = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))); if (side.lengthSq() < 1e-6) side = V3(0, -1, 0); side.normalize();
     return a.clone().addScaledVector(dir, x).addScaledVector(side, h);
   },
-  update(frame) {
-    if (G.desktop) return; this.init();
-    this.j.visible = this.l.visible = this.on; if (!this.on) return;
+  // Poignet + direction de l'avant-bras pour chaque main (vraie main articulée ou manette)
+  arm(i) {
+    const side = i ? 'right' : 'left', hp = Input.handPos?.[side];
+    if (hp && hp.wrist) return { wrist: hp.wrist, back: V3(0, 0, 1).applyQuaternion(hp.q) }; // poignet : -Z vers les doigts → +Z vers le coude
+    const S = Input.state || {}, h = (side === 'right') === Input.mainRight ? S.main : S.off;
+    if (!h || h.tracked === false || h.isHand) return null;
+    const q = h.gq || h.q, back = V3(0, 0.25, 1).normalize().applyQuaternion(q); // manette : l'avant-bras prolonge la poignée
+    return { wrist: (h.gpos || h.pos).clone().addScaledVector(back, 0.06), back };
+  },
+  update(frame, dt) {
+    if (G.desktop) { this.flatFeet(); return; } this.init();
     const pts = [], segs = [], add = (v, r = 0.02) => pts.push([v, r]), seg = (a, b) => segs.push(a, b);
-    const ref = World.renderer.xr.getReferenceSpace();
+    const ref = World.renderer.xr.getReferenceSpace(), fy = World.floorY;
     if (frame && frame.body && ref) { // vrai suivi du corps (Meta)
-      const P = {}; let last = null;
-      for (const [name, space] of frame.body) { if (/toe|metatarsal|hand-|thumb|finger/i.test(name)) continue; const p = frame.getPose(space, ref); if (!p) continue; const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); P[name] = v; add(v, 0.018); if (last && last.distanceTo(v) < 0.45) seg(last, v); last = v; }
-      if (Object.keys(P).length > 5) { this.draw(pts, segs); this.real = true; return; }
+      const P = {};
+      for (const [name, space] of frame.body) { if (/toe|metatarsal|hand-|thumb|finger|palm/i.test(name)) continue; const p = frame.getPose(space, ref); if (!p) continue; const v = V3(p.transform.position.x, p.transform.position.y, p.transform.position.z); P[name] = v; add(v, 0.018); }
+      const C = [['head', 'neck'], ['neck', 'chest'], ['chest', 'spine-middle'], ['spine-middle', 'spine-lower'], ['spine-lower', 'hips']];
+      for (const s of ['left', 'right']) C.push(['chest', s + '-shoulder'], [s + '-shoulder', s + '-scapula'], [s + '-scapula', s + '-arm-upper'], [s + '-arm-upper', s + '-arm-lower'], [s + '-arm-lower', s + '-hand-wrist'], ['hips', s + '-upper-leg'], [s + '-upper-leg', s + '-lower-leg'], [s + '-lower-leg', s + '-foot-ankle'], [s + '-foot-ankle', s + '-foot-ball']);
+      for (const [a, b] of C) if (P[a] && P[b]) seg(P[a], P[b]);
+      if (Object.keys(P).length > 5) {
+        this.real = true;
+        ['left', 'right'].forEach((s, i) => { const f = P[s + '-foot-ball'] || P[s + '-foot-ankle']; if (f) this.trackFoot(i, f, dt); });
+        if (this.on) this.draw(pts, segs); this.show(); return;
+      }
       pts.length = 0; segs.length = 0;
     }
     this.real = false;
-    const fy = World.floorY, head = World.head.clone(), e = new THREE.Euler().setFromQuaternion(World.headQ, 'YXZ');
-    const yaw = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, e.y, 0)), fwd = V3(0, 0, -1).applyQuaternion(yaw), right = V3(1, 0, 0).applyQuaternion(yaw);
-    const H = Math.max(1.0, head.y - fy), neck = head.clone().addScaledVector(fwd, -0.08).add(V3(0, -0.13, 0));
-    const pelvis = V3(neck.x, fy + H * 0.53, neck.z).addScaledVector(fwd, -0.02);
-    const sh = [neck.clone().addScaledVector(right, -0.18).add(V3(0, -0.04, 0)), neck.clone().addScaledVector(right, 0.18).add(V3(0, -0.04, 0))];
-    const hips = [pelvis.clone().addScaledVector(right, -0.1), pelvis.clone().addScaledVector(right, 0.1)];
-    if (!this.feet) this.feet = hips.map(h => V3(h.x, fy, h.z));
-    hips.forEach((h, i) => { const tgt = V3(h.x, fy, h.z).addScaledVector(fwd, 0.04); if (this.feet[i].distanceTo(tgt) > 0.28) this.feet[i].lerp(tgt, 0.35); this.feet[i].y = fy; });
-    const S = Input.state || {}, left = Input.mainRight ? S.off : S.main, rightH = Input.mainRight ? S.main : S.off;
-    const hands = [Input.handPos?.left || (left && left.tracked !== false ? (left.gpos || left.pos) : null), Input.handPos?.right || (rightH && rightH.tracked !== false ? (rightH.gpos || rightH.pos) : null)];
-    add(head, 0.03); add(neck, 0.02); add(pelvis, 0.025); seg(head, neck); seg(neck, pelvis);
-    for (let i = 0; i < 2; i++) {
-      const hand = hands[i] ? hands[i].clone() : sh[i].clone().add(V3(0, -0.55, 0)).addScaledVector(right, i ? 0.05 : -0.05);
-      const elbow = this.ik(sh[i], hand, 0.3, 0.28, V3(0, -1, 0).addScaledVector(right, i ? 0.6 : -0.6).addScaledVector(fwd, -0.3));
-      const knee = this.ik(hips[i], this.feet[i], 0.44, 0.44, fwd.clone().add(V3(0, 0.1, 0)));
-      add(sh[i]); add(elbow); add(hand, 0.018); add(hips[i]); add(knee); add(this.feet[i], 0.03);
-      seg(neck, sh[i]); seg(sh[i], elbow); seg(elbow, hand); seg(pelvis, hips[i]); seg(hips[i], knee); seg(knee, this.feet[i]);
-      seg(this.feet[i], this.feet[i].clone().addScaledVector(fwd, 0.16)); // pied (sans orteils)
+    const head = World.head.clone(), hq = World.headQ, H = head.y - fy;
+    // taille debout : maximum glissant de la hauteur de tête
+    this.H0 = Math.max(1.2, this.H0 ? (H > this.H0 ? lerp(this.H0, H, 0.2) : this.H0 - dt * 0.002) : Math.max(H, 1.55));
+    const H0 = this.H0, torso = H0 * 0.29, leg = H0 * 0.47, up1 = H0 * 0.175, fore = H0 * 0.16;
+    // orientation du corps : suit la tête avec une zone morte (on peut tourner la tête sans tourner le buste) + direction des mains
+    const e = new THREE.Euler().setFromQuaternion(hq, 'YXZ'); let target = e.y;
+    const A = [this.arm(0), this.arm(1)];
+    if (A[0] && A[1]) { const mid = A[0].wrist.clone().add(A[1].wrist).multiplyScalar(0.5).sub(head); if (Math.hypot(mid.x, mid.z) > 0.15) { const hy = Math.atan2(-mid.x, -mid.z), dd = Math.atan2(Math.sin(hy - e.y), Math.cos(hy - e.y)); if (Math.abs(dd) < 1.2) target = e.y + dd * 0.5; } }
+    if (this.yaw === null) this.yaw = target;
+    const dy = Math.atan2(Math.sin(target - this.yaw), Math.cos(target - this.yaw));
+    const moving = this.lastHead ? Math.hypot(head.x - this.lastHead.x, head.z - this.lastHead.z) / Math.max(dt, 1e-3) : 0;
+    if (Math.abs(dy) > 0.7) this.yaw += dy - Math.sign(dy) * 0.7; // la tête tourne trop : le buste suit
+    this.yaw += dy * (1 - Math.exp(-dt * (moving > 0.3 ? 4 : 1.2)));
+    const yq = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, this.yaw, 0)), fwd = V3(0, 0, -1).applyQuaternion(yq), right = V3(1, 0, 0).applyQuaternion(yq);
+    // cou : sous et derrière les yeux (suit l'inclinaison de la tête)
+    const neck = head.clone().add(V3(0, -0.11, 0.09).applyQuaternion(hq));
+    // bassin : sous le cou ; en se penchant il recule, en s'accroupissant il descend
+    const lean = clamp((-e.x - 0.5) * 0.3, 0, 0.25); // regard très bas = buste penché : le bassin recule
+    const pelvis = neck.clone().add(V3(0, -torso, 0)).addScaledVector(fwd, -lean);
+    pelvis.y = Math.min(pelvis.y, fy + leg * 0.98);
+    const crouch = clamp((fy + leg * 0.98 - (neck.y - torso)) / (leg * 0.6), 0, 1);
+    const chest = neck.clone().lerp(pelvis, 0.18), sh = [-1, 1].map(s => chest.clone().addScaledVector(right, s * 0.19));
+    const hips = [-1, 1].map(s => pelvis.clone().addScaledVector(right, s * 0.1));
+    // pieds : posés au sol, un pas à la fois, avec anticipation du déplacement
+    const vel = this.lastHead ? head.clone().sub(this.lastHead).divideScalar(Math.max(dt, 1e-3)) : V3(); vel.y = 0; if (vel.length() > 3) vel.setLength(3);
+    this.vs = (this.vs || V3()).lerp(vel, 1 - Math.exp(-dt * 8)); this.lastHead = head.clone();
+    if (!this.feet) this.feet = hips.map(h => ({ p: V3(h.x, fy, h.z), from: V3(), to: V3(), t: 1, yaw: this.yaw, v: V3(), prev: V3(h.x, fy, h.z) }));
+    const stance = i => V3(hips[i].x, fy, hips[i].z).addScaledVector(right, (i ? 1 : -1) * (0.03 + crouch * 0.08)).addScaledVector(this.vs, 0.3).addScaledVector(fwd, crouch * 0.05);
+    const stepping = this.feet.some(f => f.t < 1);
+    if (!stepping) {
+      let best = -1, bd = 0;
+      this.feet.forEach((f, i) => { const d = Math.hypot(f.p.x - stance(i).x, f.p.z - stance(i).z) + Math.abs(Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw))) * 0.35; if (d > bd) { bd = d; best = i; } });
+      if (best >= 0 && bd > (this.vs.length() > 0.25 ? 0.1 : 0.17)) { const f = this.feet[best]; f.from.copy(f.p); f.to.copy(stance(best)); f.t = 0; f.dur = clamp(0.32 - this.vs.length() * 0.08, 0.18, 0.32); }
     }
-    this.draw(pts, segs);
+    this.feet.forEach((f, i) => {
+      f.prev.copy(f.p);
+      if (f.t < 1) { f.t = Math.min(1, f.t + dt / f.dur); const s = f.t * f.t * (3 - 2 * f.t); f.p.lerpVectors(f.from, f.to, s); f.p.y = fy + Math.sin(Math.PI * f.t) * 0.09; f.yaw += Math.atan2(Math.sin(this.yaw - f.yaw), Math.cos(this.yaw - f.yaw)) * 0.3; }
+      else f.p.y = fy;
+      f.v.copy(f.p).sub(f.prev).divideScalar(Math.max(dt, 1e-3));
+      this.feetW[i] = { p: f.p.clone(), v: f.v.clone() };
+    });
+    if (!this.on) { this.hide(); return; }
+    add(head, 0.03); add(neck, 0.02); add(chest, 0.02); add(pelvis, 0.025); seg(head, neck); seg(neck, chest); seg(chest, pelvis);
+    for (let i = 0; i < 2; i++) {
+      const s = i ? 1 : -1, a = A[i];
+      // bras : le coude est placé dans le prolongement de l'avant-bras (orientation du poignet ou de la manette)
+      let wrist, elbow;
+      if (a) {
+        wrist = a.wrist.clone();
+        const guess = wrist.clone().addScaledVector(a.back, fore), mid = sh[i].clone().lerp(wrist, 0.5);
+        const pole = guess.sub(mid).add(V3(0, -0.15, 0).addScaledVector(right, s * 0.15)); // léger penchant naturel vers le bas et l'extérieur
+        elbow = this.ik(sh[i], wrist, up1, fore, pole);
+      } else {
+        wrist = sh[i].clone().add(V3(0, -(up1 + fore) * 0.95, 0)).addScaledVector(right, s * 0.04);
+        elbow = sh[i].clone().lerp(wrist, 0.5).addScaledVector(right, s * 0.02);
+      }
+      // jambes : genou vers l'avant (et un peu vers l'extérieur), plus plié en position accroupie
+      const f = this.feet[i], fq = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, f.yaw, 0)), ff = V3(0, 0, -1).applyQuaternion(fq);
+      const ankle = f.p.clone().add(V3(0, 0.07, 0)).addScaledVector(ff, -0.05);
+      const knee = this.ik(hips[i], ankle, leg * 0.5, leg * 0.5 - 0.035, ff.clone().add(fwd).addScaledVector(right, s * 0.25).add(V3(0, 0.05, 0)));
+      const toe = V3(f.p.x, Math.max(fy + 0.02, f.p.y + 0.02), f.p.z).addScaledVector(ff, 0.13);
+      add(sh[i]); add(elbow); add(wrist, 0.016); add(hips[i]); add(knee); add(ankle, 0.022); add(toe, 0.015);
+      seg(chest, sh[i]); seg(sh[i], elbow); seg(elbow, wrist); seg(pelvis, hips[i]); seg(hips[i], knee); seg(knee, ankle); seg(ankle, toe);
+    }
+    this.draw(pts, segs); this.show();
   },
+  trackFoot(i, p, dt) { const o = this.feetW[i]; const v = o ? p.clone().sub(o.p).divideScalar(Math.max(dt, 1e-3)) : V3(); this.feetW[i] = { p: p.clone(), v: o ? o.v.lerp(v, 0.5) : v }; },
+  // PC / téléphone : un « pied » devant le joueur pour les coups de pied au clavier
+  flatFeet() { const h = World.head, d = Input.desk, f = V3(-Math.sin(d.yaw), 0, -Math.cos(d.yaw)); this.feetW = [{ p: V3(h.x, World.floorY, h.z).addScaledVector(f, 0.25), v: V3() }]; this.fwdFlat = f; },
+  show() { this.j.visible = this.l.visible = this.on; }, hide() { if (this.j) this.j.visible = this.l.visible = false; },
   draw(pts, segs) {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(); let n = 0;
-    for (const [v, r] of pts) if (n < 40) { m.compose(v, q, V3(r, r, r)); this.j.setMatrixAt(n++, m); }
+    for (const [v, r] of pts) if (n < 48) { m.compose(v, q, V3(r, r, r)); this.j.setMatrixAt(n++, m); }
     this.j.count = n; this.j.instanceMatrix.needsUpdate = true;
-    const a = this.l.geometry.attributes.position; let k = 0; for (const v of segs) if (k < 80) { a.array.set(v.toArray(), k * 3); k++; }
+    const a = this.l.geometry.attributes.position; let k = 0; for (const v of segs) if (k < 100) { a.array.set(v.toArray(), k * 3); k++; }
     a.needsUpdate = true; this.l.geometry.setDrawRange(0, k);
+  },
+};
+
+// vitesse d'un tir en cloche qui retombe sur la cible (sommet ≈ 1,2 m : passe sous le haut du portail)
+function kickVel(from, tgt) { const d = Math.hypot(tgt.x - from.x, tgt.z - from.z), T = clamp(d / 7, 0.3, 1.0); return V3((tgt.x - from.x) / T, 0.5 * 9.81 * T - (from.y - 0.05) / T, (tgt.z - from.z) / T); }
+// ============================================================ COUP DE PIED DANS LES GRENADES
+// Une grenade au sol près d'un pied qui bouge (ou touche V / bouton PIED) est renvoyée vers l'adversaire.
+const Kick = {
+  cd: new Map(),
+  update() {
+    if (!Match.started || !Client.nades.size) return;
+    const me = G.players[G.side]; if (!me || !me.alive) return;
+    const feet = Body.feetW || [], key = G.desktop && (Input.desk.keys.KeyV || Input.desk.kick);
+    if (Input.desk.kick) Input.desk.kick = false;
+    const list = [...Client.nades].sort((a, b) => a[1].obj.position.distanceToSquared(toArena(World.head)) - b[1].obj.position.distanceToSquared(toArena(World.head)));
+    for (const [id, n] of list) {
+      const gp = n.obj.position; if (gp.y > 0.35 || (gp.z < 0 ? 0 : 1) !== G.side) continue;
+      if ((this.cd.get(id) || 0) > now()) continue;
+      for (const f of feet) {
+        if (!f) continue; const fa = toArena(f.p), d = Math.hypot(fa.x - gp.x, fa.z - gp.z);
+        const va = f.v.clone().transformDirection(World.arena.matrixWorld.clone().invert()).multiplyScalar(f.v.length()); va.y = 0;
+        const toward = va.x * (gp.x - fa.x) + va.z * (gp.z - fa.z);
+        const hit = G.desktop ? (key && d < 1.1) : (d < 0.3 && va.length() > 0.55 && toward > -0.02) || d < 0.12;
+        if (!hit) continue;
+        let dir = G.desktop ? Body.fwdFlat.clone().transformDirection(World.arena.matrixWorld.clone().invert()) : (va.length() > 0.2 ? va.clone() : V3(gp.x - fa.x, 0, gp.z - fa.z)); dir.y = 0; dir.normalize();
+        const v = this.aim(V3(gp.x, gp.y, gp.z), dir, va.length());
+        this.cd.set(id, now() + 0.5); Net.act({ t: 'kick', id, v: v.toArray() });
+        Audio.play('shell', null, 1); Input.pulse('main', 0.4, 40); Input.pulse('off', 0.4, 40); Local.stats.kicks++;
+        return;
+      }
+    }
+  },
+  // vise l'adversaire si le pied part à peu près dans sa direction ; sinon tir droit devant
+  aim(from, dir, speed) {
+    const foe = G.players[1 - G.side]; let tgt = null;
+    if (foe) { const t = V3(foe.head.x, 0, foe.head.z), to = t.clone().sub(from); to.y = 0; const ang = Math.acos(clamp(to.clone().normalize().dot(dir), -1, 1)); if (ang < 0.9) tgt = t; }
+    if (!tgt) tgt = from.clone().addScaledVector(dir, clamp(3 + speed * 3, 3, 8));
+    return kickVel(from, tgt);
   },
 };
 
@@ -1750,7 +2049,7 @@ const Flat = {
     document.head.appendChild(css);
     const fx = document.createElement('div'); fx.id = 'fx'; document.body.appendChild(fx); this.el = fx;
     fx.innerHTML = `<div style="position:absolute;right:10px;top:8px;color:#8ea6c0;font-size:13px">${VERSION}</div>` + '<div class="cross"></div>' + (IS_MOBILE
-      ? '<div class="look"></div><div class="joy"><i></i></div><div class="btns"><b data-k="KeyC">GRE-<br>NADE</b><b data-k="KeyX">FUMI-<br>GÈNE</b><b data-k="fire" class="fire">TIR</b><b data-k="KeyR">RECHAR-<br>GER</b><b data-k="Digit1">ARME</b><b data-k="KeyG">BOU-<br>CLIER</b><b data-k="KeyF">PORTAIL</b><b data-k="ControlLeft">ACCROU-<br>PIR</b></div><div class="pause">☰</div>'
+      ? '<div class="look"></div><div class="joy"><i></i></div><div class="btns"><b data-k="KeyC">GRE-<br>NADE</b><b data-k="KeyX">FUMI-<br>GÈNE</b><b data-k="fire" class="fire">TIR</b><b data-k="KeyR">RECHAR-<br>GER</b><b data-k="Digit1">ARME</b><b data-k="KeyG">BOU-<br>CLIER</b><b data-k="KeyF">PORTAIL</b><b data-k="ControlLeft">ACCROU-<br>PIR</b><b data-k="kick">PIED</b></div><div class="pause">☰</div>'
       : '<div class="hint">Cliquez pour viser à la souris · Échap = menu</div>');
     const m = document.createElement('div'); m.id = 'fm'; m.innerHTML = '<div><h2></h2><p></p><div class="g"></div></div>'; document.body.appendChild(m); this.menuEl = m;
     const d = Input.desk, cv = World.renderer.domElement;
@@ -1770,7 +2069,7 @@ const Flat = {
       look.addEventListener('touchend', e => { for (const t of e.changedTouches) if (t.identifier === lid) lid = null; });
       // boutons
       for (const b of fx.querySelectorAll('.btns b')) {
-        const k = b.dataset.k, set = v => { if (v) { if (k === 'fire') d.fire = true; else d.keys[k] = true; } else (d.release = d.release || []).push(k); b.classList.toggle('on', v); };
+        const k = b.dataset.k, set = v => { if (v) { if (k === 'kick') d.kick = true; else if (k === 'fire') d.fire = true; else d.keys[k] = true; } else (d.release = d.release || []).push(k); b.classList.toggle('on', v); };
         b.addEventListener('touchstart', e => { set(true); Audio.resume(); e.preventDefault(); }, { passive: false });
         b.addEventListener('touchend', e => { set(false); e.preventDefault(); }, { passive: false });
         b.addEventListener('touchcancel', () => set(false));
@@ -1811,12 +2110,12 @@ function step(t, frame) {
     const pose = frame.getViewerPose(r.xr.getReferenceSpace());
     if (pose) { const p = pose.transform.position, o = pose.transform.orientation; World.head.set(p.x, p.y, p.z); World.headQ.set(o.x, o.y, o.z, o.w); }
   } else { World.head.copy(World.camera.position); World.headQ.copy(World.camera.quaternion); }
-  Input.update(dt, frame); try { Body.update(frame); } catch (e) { console.error(e); }
+  Input.update(dt, frame); try { Body.update(frame, dt); } catch (e) { console.error(e); }
   if (Setup.active) Setup.update(frame);
   else if (Match.started) {
-    updateMyPose(); Local.update(dt); Zone.update(dt);
+    updateMyPose(); try { Tuto.update(dt); } catch (e) { console.error(e); } Local.update(dt); Zone.update(dt);
     if (G.isHost) Host.tick(dt);
-    Net.tick(); Client.update(dt);
+    Net.tick(); Client.update(dt); try { Kick.update(); } catch (e) { console.error(e); }
   }
   FX.update(dt); HUDX.update(dt); HUDX.updateDiag(frame);
 }
@@ -1833,7 +2132,7 @@ async function connect(mode) {
 }
 async function start(mode) {
   Audio.init(); Audio.resume();
-  G.mode = mode; Input.mainRight = prefs.get('hand', 'right') !== 'left';
+  G.mode = mode; G.tuto = mode === 'tuto'; Input.mainRight = prefs.get('hand', 'right') !== 'left';
   G.isHost = mode !== 'join'; G.side = G.isHost ? 0 : 1;
   let session = null;
   const xm = document.getElementById('xrmode')?.value || 'auto', force = document.getElementById('forceHands')?.checked;
@@ -1889,8 +2188,9 @@ UI.ovB.onclick = () => location.reload();
   info.textContent = prefs.get('room', null) ? 'Pièce enregistrée : il suffira de replacer le portail.' : 'Aucune pièce enregistrée : configuration au premier lancement.';
   document.getElementById('bSetup').onclick = () => { prefs.set('room', null); info.textContent = 'Pièce effacée : vous la configurerez au prochain lancement.'; };
   document.getElementById('bSolo').onclick = () => start('solo');
+  document.getElementById('bTuto').onclick = () => start('tuto');
   document.getElementById('bCreate').onclick = () => start('create');
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid, Input, HUDX, World, Body, Tuto, Kick, Client };
