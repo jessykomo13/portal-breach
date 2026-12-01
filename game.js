@@ -258,7 +258,7 @@ function buildRoom(L, side, isLocal, arAvailable) {
   }
   for (const o of L.obs) {
     const geo = obstacleGeo(o); let m;
-    if (isLocal && arAvailable) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; }
+    if (isLocal && arAvailable) { m = mesh(geo, M.occluder(), g); m.renderOrder = -10; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: 0xff8a20, transparent: true, opacity: 0.28 }))); }
     else if (L.stylized) {
       m = mesh(geo, o.shape === 'plat' ? M.dark() : M.metal(), g);
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color: tint })); m.add(e);
@@ -396,7 +396,7 @@ const Input = {
     addEventListener('mousemove', e => { if (this.desk.look) { this.desk.yaw -= e.movementX * 0.004; this.desk.pitch = clamp(this.desk.pitch - e.movementY * 0.004, -1.3, 1.3); } });
   },
   // boutons : 0 gâchette, 1 grip, 3 joystick clic, 4 A/X, 5 B/Y
-  update(dt) {
+  update(dt, frame) {
     const k = this.desk.keys;
     if (G.desktop) {
       const cam = World.camera, d = this.desk, sp = 1.6 * dt;
@@ -423,12 +423,31 @@ const Input = {
       h.obj.updateMatrixWorld(); h.obj.getWorldPosition(h.pos); h.obj.getWorldQuaternion(h.q);
       h.hist.push([now(), h.pos.clone()]); while (h.hist.length > 2 && now() - h.hist[0][0] > 0.12) h.hist.shift();
       if (h.hist.length > 1) { const [t0, p0] = h.hist[0]; h.vel.copy(h.pos).sub(p0).divideScalar(Math.max(0.016, now() - t0)); }
-      h.prev = h.btn; const gp = h.src.gamepad; h.btn = gp ? gp.buttons.map(b => b.pressed) : [];
+      h.prev = h.btn; const gp = h.src.gamepad;
+      if (h.src.hand && frame) h.btn = this.pinches(h, frame); else h.btn = gp ? gp.buttons.map(b => b.pressed) : [];
       h.axes = gp ? gp.axes : [];
       st[side] = h;
     }
     const mainR = this.mainRight;
     this.state = { main: st[mainR ? 'right' : 'left'], off: st[mainR ? 'left' : 'right'] };
+  },
+  // Jouer avec les mains : chaque pincement du pouce correspond à un bouton
+  //  index → gâchette · majeur → grip · annulaire → A/X · auriculaire → B/Y · index + majeur → clic joystick
+  pinches(h, frame) {
+    const ref = World.renderer.xr.getReferenceSpace(), hand = h.src.hand, P = n => { const j = hand.get(n); const p = j && frame.getJointPose(j, ref); return p ? V3(p.transform.position.x, p.transform.position.y, p.transform.position.z) : null; };
+    const thumb = P('thumb-tip'); if (!thumb) return h.btn || [];
+    const tips = ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'].map(P), was = h.pinch || [false, false, false, false];
+    h.pinch = tips.map((t, i) => !!t && (t.distanceTo(thumb) < (was[i] ? 0.035 : 0.018)));
+    // une seule action à la fois (le pincement le plus net), sauf index + majeur
+    // affichage des articulations en mode VR (en réalité mixte on voit ses vraies mains)
+    if (!G.ar) {
+      if (!h.viz) { h.viz = new THREE.InstancedMesh(new THREE.SphereGeometry(0.008, 8, 6), new THREE.MeshBasicMaterial({ color: 0x9fe8ff }), 25); h.viz.frustumCulled = false; World.scene.add(h.viz); }
+      let i = 0; const mtx = new THREE.Matrix4(); for (const j of hand.values()) { const p = frame.getJointPose(j, ref); if (p && i < 25) { mtx.fromArray(p.transform.matrix); h.viz.setMatrixAt(i++, mtx); } }
+      h.viz.count = i; h.viz.instanceMatrix.needsUpdate = true;
+    }
+    const [ix, md, rg, pk] = h.pinch;
+    const b = [ix && !md, md && !ix, false, ix && md, rg && !ix && !md, pk && !ix && !md && !rg];
+    h.isHand = true; return b;
   },
   down(h, i) { return h && h.btn[i] && !h.prev[i]; }, up(h, i) { return h && !h.btn[i] && h.prev[i]; }, held(h, i) { return h && !!h.btn[i]; },
   pulse(which, a, ms) { const h = this.state?.[which]; const act = h?.src?.gamepad?.hapticActuators?.[0]; try { act?.pulse(a, ms); } catch { } },
@@ -692,7 +711,7 @@ const Host = {
   handle(side, m) {
     const p = G.players[side]; if (!p) return;
     if (m.t === 'pose') applyPose(p, m.p);
-    else if (m.t === 'room') { if (!m.L.stylized) m.L.obs = sanitizeObstacles(m.L.obs, m.L.floor); G.layouts[side] = m.L; emit({ t: 'room', side, L: m.L }); }
+    else if (m.t === 'room') { if (!m.L.stylized) m.L.obs = sanitizeObstacles(m.L.obs, m.L.floor); G.layouts[side] = m.L; (G.baseObs = G.baseObs || [])[side] = m.L.obs.slice(); emit({ t: 'room', side, L: m.L }); }
     else if (m.t === 'ghost') { const L = G.layouts[side]; if (L) { const i = L.obs.findIndex(o => Math.hypot(o.x - m.x, o.z - m.z) < 0.05); if (i >= 0) { L.obs.splice(i, 1); G.layouts[side] = { ...L, obs: [...L.obs] }; emit({ t: 'room', side, L: G.layouts[side] }); } } }
     else if (m.t === 'fire') { if (G.phase === 'combat' && p.alive) { const o = V3(...m.o), d = V3(...m.d).normalize(); const r = resolveShot(side, m.w, o, d, m.seed, true); emit({ t: 'shot', s: side, w: m.w, o: m.o, e: r.ends.map(v => v.toArray()), k: r.kinds }); } }
     else if (m.t === 'nade') { const k = m.type === 'frag' ? 'frag' : 'smoke'; if (p[k] > 0 && p.alive && (G.phase === 'combat' || G.phase === 'prep')) { p[k]--; G.grenades.push({ id: G.nextId++, type: k, p: V3(...m.p), v: V3(...m.v).clampLength(0, 17), t: 0, fuse: k === 'frag' ? 2.8 : 1.6, src: side }); } }
@@ -712,6 +731,8 @@ const Host = {
   damageBar(b, d) { if (!b) return; b.hp -= d; if (b.hp <= 0) { G.barricades = G.barricades.filter(x => x !== b); Phys.rebuild(); emit({ t: 'boomfx', p: [b.x, 0.6, b.z] }); } emit({ t: 'bars', b: G.barricades.map(b => [b.id, b.x, b.z, b.yaw, b.hp]) }); },
   closePortal(sec) { G.portalOpen = false; G.reopenAt = now() + sec; },
   startPrep() {
+    // les meubles retirés pendant la manche précédente réapparaissent
+    for (let s = 0; s < 2; s++) { const L = G.layouts[s], base = G.baseObs?.[s]; if (L && base && base.length !== L.obs.length) { G.layouts[s] = { ...L, obs: base.map(o => ({ ...o, removed: undefined })) }; emit({ t: 'room', side: s, L: G.layouts[s] }); } }
     G.round++; G.surgeDone = false; G.sealUsed = [false, false]; G.portalOpen = false; G.grenades = []; G.barricades = []; Phys.rebuild();
     for (const p of G.players) if (p) Object.assign(p, { hp: MAXHP, alive: true, shield: 100, frag: 2, smoke: 1, med: 1, bar: 2 });
     G.phase = 'prep'; G.phaseEnd = now() + PREP; emit({ t: 'respawn' }); emit({ t: 'bars', b: [] });
@@ -1027,15 +1048,16 @@ const Zone = {
     for (const o of this.obs) {
       if (o.removed) continue;
       const X = torso.x - o.x, Z = torso.z - o.z, c = Math.cos(o.yaw), sn = Math.sin(o.yaw), lx = X * c - Z * sn, lz = X * sn + Z * c;
-      const inside = torso.y < o.h - 0.05 && (o.pts ? Geo.sdist([torso.x, torso.z], o.pts) > 0.12 : o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.12 : Math.abs(lx) < o.w / 2 - 0.12 && Math.abs(lz) < (o.d || o.w) / 2 - 0.12);
+      const inside = h.y < o.h + 0.35 && (o.pts ? Geo.sdist([torso.x, torso.z], o.pts) > 0.12 : o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.12 : Math.abs(lx) < o.w / 2 - 0.12 && Math.abs(lz) < (o.d || o.w) / 2 - 0.12);
       const t = inside ? (this.ghostT.get(o) || 0) + dt : 0; this.ghostT.set(o, t);
-      if (t > 0.6) { o.removed = true; Net.act({ t: 'ghost', x: o.x, z: o.z }); HUDX.msg('MEUBLE FANTÔME', 'Vous l\'avez traversé : il est retiré de la partie', 3, '#ffc23d'); }
+      if (t > 1.5) { o.removed = true; Net.act({ t: 'ghost', x: o.x, z: o.z }); HUDX.msg('MEUBLE FANTÔME', 'Traversé : retiré jusqu\'à la prochaine manche', 3, '#ffc23d'); }
     }
   },
 };
 
 // ============================================================ HUD & MENUS EN XR
 const HUDX = {
+  hover: -1,
   banner: null, wrist: null, center: null, menu: null, flash: null, marker: null, centerUntil: 0, dmg: 0, hm: 0, menuOpen: false, buttons: [], lazy: V3(), lazyQ: new THREE.Quaternion(),
   init() {
     this.banner = new Panel(0.62, 0.12, 620); this.wrist = new Panel(0.16, 0.1, 400); this.center = new Panel(0.8, 0.22, 800); this.menu = new Panel(0.9, 0.6, 900);
@@ -1069,11 +1091,11 @@ const HUDX = {
     const P = this.menu; P.frame('#3fe0ff'); P.text(this.menuTitle, 0.5, 0.12, 64); P.text(this.menuSub || '', 0.5, 0.24, 28, '#8ea6c0', 'center', 500);
     const n = this.buttons.length, cols = n > 4 ? 2 : 1;
     this.buttons.forEach((b, i) => {
-      const c = i % cols, r = Math.floor(i / cols), w = cols === 2 ? 0.42 : 0.6, x = cols === 2 ? 0.06 + c * 0.46 : 0.2, bh = n > 10 ? 0.085 : 0.1, y = (n > 10 ? 0.3 : 0.32) + r * (n > 10 ? 0.108 : 0.13);
+      const c = i % cols, r = Math.floor(i / cols), w = cols === 2 ? 0.42 : 0.6, x = cols === 2 ? 0.06 + c * 0.46 : 0.2, rows = Math.ceil(n / cols), gap = Math.min(0.13, 0.64 / rows), bh = gap * 0.8, y = 0.3 + r * gap;
       b.rect = [x, y, w, bh]; const X = P.x, W = P.c.width, H = P.c.height;
       X.fillStyle = i === this.hover ? 'rgba(63,224,255,0.35)' : 'rgba(63,224,255,0.1)'; X.fillRect(x * W, y * H, w * W, bh * H);
       X.strokeStyle = b.color || '#3fe0ff'; X.lineWidth = 3; X.strokeRect(x * W, y * H, w * W, bh * H);
-      P.text(b.label, x + w / 2, y + bh / 2, n > 10 ? 27 : 30, '#e6f6ff');
+      P.text(b.label, x + w / 2, y + bh / 2, Math.min(30, Math.round(bh * 330)), '#e6f6ff');
     });
     P.commit();
   },
@@ -1211,6 +1233,8 @@ const Setup = {
       b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
       b('REFAIRE LE SOL', () => this.floorMenu()),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
+      b('DÉPLACER TOUT', () => { this.tool = 'moveAll'; this.say('Maintenez la gâchette : tous les meubles et la zone suivent le laser · joystick = tourner l\'ensemble · relâchez pour poser.'); }, '#50b0ff'),
+      b('ENREGISTRER', () => { if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; } prefs.set('room', toRelative(this.local)); Audio.play('place'); this.say('Pièce enregistrée : elle sera reprise au prochain lancement.'); }, '#50ffa0'),
       b('DÉPLACER UN MEUBLE', () => { this.tool = 'move'; this.say('Visez un meuble, maintenez la gâchette et déplacez-le · joystick = tourner · relâchez pour le poser.'); }, '#50b0ff'),
       b('SUPPRIMER UN MEUBLE', () => { this.tool = 'delete'; this.say('Visez un meuble (bleu) + gâchette pour le supprimer.'); }, '#ff4455'),
       b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.cleared = true; prefs.set('room', null); this.preview(); this.say('Tout est effacé (y compris la pièce enregistrée).'); }, '#ff4455'),
@@ -1252,6 +1276,7 @@ const Setup = {
     }
     if (this.tool === 'delete') { this.deleteStep(h); return; }
     if (this.tool === 'move') { this.moveStep(h); return; }
+    if (this.tool === 'moveAll') { this.moveAllStep(h); return; }
     if (this.tool === 'height') { this.heightStep(h); return; }
     const p = this.floorHit(), overMenu = HUDX.hover >= 0 || HUDX.onMenu(h);
     if ((this.tool === 'poly' || this.tool === 'zone') && this.clicks.length >= 3 && Input.down(h, 0) && !overMenu) {
@@ -1315,6 +1340,25 @@ const Setup = {
     else o.yaw = g.yaw0 + g.rot;
     g.mesh.position.set(o.x, 0, o.z); g.mesh.rotation.y = o.pts ? g.rot : o.yaw; if (o.pts) g.mesh.position.set(g.x0 + (o.x - g.x0), 0, g.z0 + (o.z - g.z0));
     if (Input.up(h, 0)) { this.grab = null; Audio.play('place'); Input.pulse('main', 0.5, 50); this.preview(); this.say('Meuble posé. Attrapez-en un autre ou choisissez un outil.'); }
+  },
+  moveAllStep(h) {
+    const p = this.floorHit();
+    if (!this.grabAll) {
+      if (p && HUDX.hover < 0 && !HUDX.onMenu(h) && Input.down(h, 0)) {
+        const L = this.local, pts = [...L.floor, ...L.obs.map(o => [o.x, o.z])]; if (!pts.length) return;
+        const b = Geo.bounds(pts);
+        this.grabAll = { cx: b.cx, cz: b.cz, sx: p.x, sz: p.z, rot: 0, floor: L.floor.map(q => q.slice()), obs: L.obs.map(o => ({ ...o, pts: o.pts ? o.pts.map(q => q.slice()) : undefined })) };
+        Audio.play('click'); Input.pulse('main', 0.4, 40);
+      }
+      return;
+    }
+    const g = this.grabAll, ax = h.axes ? (h.axes[2] || 0) : 0; if (Math.abs(ax) > 0.3) g.rot -= ax * 1.2 * 0.016;
+    const dx = p ? p.x - g.sx : 0, dz = p ? p.z - g.sz : 0, c = Math.cos(g.rot), sn = Math.sin(g.rot);
+    const T = (x, z) => { const X = x - g.cx, Z = z - g.cz; return [g.cx + dx + X * c + Z * sn, g.cz + dz - X * sn + Z * c]; };
+    this.local.floor = g.floor.map(([x, z]) => T(x, z));
+    this.local.obs = g.obs.map(o => { const [x, z] = T(o.x, o.z); return o.pts ? { ...o, x, z, pts: o.pts.map(([a, b]) => T(a, b)) } : { ...o, x, z, yaw: (o.yaw || 0) + g.rot }; });
+    if (now() - (this.lastPrev || 0) > 0.08) { this.lastPrev = now(); this.preview(); }
+    if (Input.up(h, 0)) { this.grabAll = null; this.preview(); Audio.play('place'); Input.pulse('main', 0.5, 50); this.say('Ensemble replacé. N\'oubliez pas ENREGISTRER ou VALIDER.'); }
   },
   deleteStep(h) {
     const m = this.aimedObstacle(h); if (m) m.material.color.setHex(0xff4455);
@@ -1563,7 +1607,7 @@ function step(t, frame) {
     const pose = frame.getViewerPose(r.xr.getReferenceSpace());
     if (pose) { const p = pose.transform.position, o = pose.transform.orientation; World.head.set(p.x, p.y, p.z); World.headQ.set(o.x, o.y, o.z, o.w); }
   } else { World.head.copy(World.camera.position); World.headQ.copy(World.camera.quaternion); }
-  Input.update(dt);
+  Input.update(dt, frame);
   if (Setup.active) Setup.update(frame);
   else if (Match.started) {
     updateMyPose(); Local.update(dt); Zone.update(dt);
@@ -1590,7 +1634,7 @@ async function start(mode) {
   let session = null;
   const want = xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
   if (want) {
-    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection'] }) }); }
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing', 'hand-tracking'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection', 'hand-tracking'] }) }); }
     catch (e) { return showOverlay('Impossible de démarrer la session XR', e.message, true); }
   }
   UI.landing.style.display = 'none';
