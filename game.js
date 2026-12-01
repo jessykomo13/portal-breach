@@ -1148,12 +1148,28 @@ const Setup = {
       b('IMPORTER (CASQUE)', () => this.importSensors()),
       b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
       b('REFAIRE LE SOL', () => this.floorMenu()),
+      b('ANNULER (B)', () => this.undo(), '#ffc23d'),
       b('SUPPRIMER UN MEUBLE', () => { this.tool = 'delete'; this.say('Visez un meuble (bleu) + gâchette pour le supprimer.'); }, '#ff4455'),
       b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.cleared = true; prefs.set('room', null); this.preview(); this.say('Tout est effacé (y compris la pièce enregistrée).'); }, '#ff4455'),
       b('VALIDER', () => this.validate(), '#50ffa0'),
     ]);
   },
   say(t) { this.info = t; HUDX.menuSub = t; HUDX.drawMenu(); },
+  // Annuler : dernier point posé, sinon dernier meuble ajouté
+  undo() {
+    if (this.tool === 'height') { this.pending = null; if (this.hMesh) this.group.remove(this.hMesh); this.hMesh = null; this.tool = 'poly'; this.say('Meuble annulé. Recliquez son contour.'); }
+    else if (this.clicks.length) { this.clicks.pop(); this.say(`Point annulé (${this.clicks.length} restants).`); }
+    else if (this.local.obs.length) { this.local.obs.pop(); this.say(`Dernier meuble annulé (${this.local.obs.length} restants).`); }
+    else this.say('Rien à annuler.');
+    Audio.play('click'); this.preview();
+  },
+  // Viser un meuble avec le laser (renvoie son index)
+  aimedObstacle(h) {
+    const ray = new THREE.Raycaster(h.pos.clone(), V3(0, 0, -1).applyQuaternion(h.q), 0, 10);
+    const meshes = this.group.children.filter(c => c.userData.obs !== undefined);
+    meshes.forEach(m => m.material.color.setHex(0x3fa0ff));
+    const hit = ray.intersectObjects(meshes, false)[0]; return hit ? hit.object : null;
+  },
   floorHit() { const h = Input.state?.main; if (!h) return null; const d = V3(0, 0, -1).applyQuaternion(h.q); if (d.y > -0.05) return null; const t = (World.floorY - h.pos.y) / d.y; return t > 0 && t < 8 ? h.pos.clone().addScaledVector(d, t) : null; },
   hy(p) { return p.y - World.floorY; },
   update(frame) {
@@ -1166,6 +1182,11 @@ const Setup = {
       return;
     }
     if (this.tool === 'scan') { this.scanStep(frame); return; }
+    if (Input.down(h, 5) && this.tool !== 'delete') {
+      const target = !this.clicks.length && this.tool !== 'height' ? this.aimedObstacle(h) : null;
+      if (target) { this.local.obs.splice(target.userData.obs, 1); Audio.play('click'); this.preview(); this.say('Meuble visé supprimé.'); } else this.undo();
+      return;
+    }
     if (this.tool === 'delete') { this.deleteStep(h); return; }
     if (this.tool === 'height') { this.heightStep(h); return; }
     const p = this.floorHit(), overMenu = HUDX.hover >= 0;
@@ -1182,7 +1203,7 @@ const Setup = {
       this.say(saved ? 'Portail placé, meubles replacés. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : tracez-la si besoin, puis SCANNER LES MEUBLES.');
     } else if (this.tool === 'poly') {
       if (this.clicks.length >= 3 && Math.hypot(p.x - this.clicks[0].x, p.z - this.clicks[0].z) < 0.15) { this.closePoly(); return; }
-      this.clicks.push(p); this.say(this.clicks.length < 3 ? `Point ${this.clicks.length} posé. Continuez le contour.` : `Point ${this.clicks.length} posé. Recliquez le 1er point (orange) pour fermer.`);
+      this.clicks.push(p); this.say(this.clicks.length < 3 ? `Point ${this.clicks.length} posé. Continuez le contour.` : `Point ${this.clicks.length} posé. Recliquez le 1er point (orange) pour fermer · B = annuler le point.`);
     } else this.clicks.push(p);
     this.preview();
   },
@@ -1203,11 +1224,8 @@ const Setup = {
     }
   },
   deleteStep(h) {
-    const ray = new THREE.Raycaster(h.pos.clone(), V3(0, 0, -1).applyQuaternion(h.q), 0, 10);
-    const meshes = this.group.children.filter(c => c.userData.obs !== undefined);
-    const hit = ray.intersectObjects(meshes, false)[0];
-    meshes.forEach(m => m.material.color.setHex(hit && hit.object === m ? 0xff4455 : 0x3fa0ff));
-    if (hit && HUDX.hover < 0 && Input.down(h, 0)) { this.local.obs.splice(hit.object.userData.obs, 1); Audio.play('click'); Input.pulse('main', 0.5, 50); this.preview(); this.say('Meuble supprimé (' + this.local.obs.length + ' restants). Visez-en un autre ou choisissez un outil.'); }
+    const m = this.aimedObstacle(h); if (m) m.material.color.setHex(0xff4455);
+    if (m && HUDX.hover < 0 && (Input.down(h, 0) || Input.down(h, 5))) { this.local.obs.splice(m.userData.obs, 1); Audio.play('click'); Input.pulse('main', 0.5, 50); this.preview(); this.say('Meuble supprimé (' + this.local.obs.length + ' restants). Visez-en un autre, ou choisissez un outil.'); }
   },
   // ---------- Scan automatique des meubles dans la zone
   startScan() {
@@ -1218,9 +1236,10 @@ const Setup = {
     this.scanMode = depth ? 'depth' : 'sweep';
     if (!this.cursor) { this.cursor = mesh(new THREE.SphereGeometry(1, 16, 10), M.add(0xffc23d, 0.35), World.scene); }
     this.cursor.visible = true;
-    HUDX.openMenu('SCAN DES MEUBLES', (depth ? 'Regardez la pièce : les points apparaissent seuls. ' : '') + 'GÂCHETTE = pinceau (passez sur le dessus des meubles) · GRIP = gomme · joystick = taille', [
+    HUDX.openMenu('SCAN DES MEUBLES', (depth ? 'Regardez la pièce : les points apparaissent seuls. ' : '') + 'GÂCHETTE = pinceau · GRIP = gomme · B = annuler le dernier trait · joystick = taille', [
       { label: 'TERMINER', cb: () => this.finishScan(), color: '#50ffa0' },
-      { label: 'TOUT GOMMER', cb: () => { this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z])); this.drawScan(); }, color: '#ff4455' },
+      { label: 'ANNULER LE TRAIT (B)', cb: () => { if (this.hist && this.hist.length) { const [v, n] = this.hist.pop(); this.grid.v.set(v); this.grid.n.set(n); this.drawScan(); } }, color: '#ffc23d' },
+      { label: 'TOUT GOMMER', cb: () => { (this.hist = this.hist || []).push([this.grid.v.slice(), this.grid.n.slice()]); this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z])); this.drawScan(); }, color: '#ff4455' },
       { label: 'ANNULER', cb: () => { this.tool = 'none'; this.cursor.visible = false; this.clearScanPreview(); this.mainMenu(); } },
     ], true);
     this.brushR = this.brushR || 0.1;
@@ -1229,6 +1248,8 @@ const Setup = {
     const S = Input.state, g = this.grid, fy = World.floorY, m = S.main;
     // taille du pinceau au joystick
     const ax = m.axes ? (m.axes[3] || 0) : 0; if (Math.abs(ax) > 0.5) this.brushR = clamp(this.brushR - ax * 0.15 * 0.016, 0.04, 0.3);
+    if ((Input.down(m, 0) && HUDX.hover < 0) || Input.down(m, 1)) { (this.hist = this.hist || []).push([g.v.slice(), g.n.slice()]); if (this.hist.length > 30) this.hist.shift(); }
+    if (Input.down(m, 5) && this.hist && this.hist.length) { const [v, n] = this.hist.pop(); g.v.set(v); g.n.set(n); this.dirty = true; Audio.play('click'); }
     const erasing = Input.held(m, 1), painting = Input.held(m, 0) && HUDX.hover < 0;
     this.cursor.position.copy(m.pos); this.cursor.scale.setScalar(this.brushR); this.cursor.material.color.setHex(erasing ? 0xff4455 : 0xffc23d);
     if (painting && !erasing) { g.brush(m.pos.x, m.pos.y - fy - 0.03, m.pos.z, this.brushR); Input.pulse('main', 0.05, 10); this.dirty = true; }
@@ -1250,7 +1271,7 @@ const Setup = {
       }
     }
     if (this.dirty && now() - this.lastScanDraw > 0.12) { this.dirty = false; this.lastScanDraw = now(); this.drawScan(); }
-    if (now() - (this.lastInfo || 0) > 0.6) { this.lastInfo = now(); HUDX.menuSub = `${g.count()} points · ${g.objects(this.scanMode === 'depth' ? 3 : 1, 1).length} meubles détectés · gâchette = pinceau, grip = gomme`; HUDX.drawMenu(); }
+    if (now() - (this.lastInfo || 0) > 0.6) { this.lastInfo = now(); HUDX.menuSub = `${g.count()} points · ${g.objects(this.scanMode === 'depth' ? 3 : 1, 1).length} meubles détectés · gâchette pinceau · grip gomme · B annuler`; HUDX.drawMenu(); }
   },
   drawScan() {
     this.clearScanPreview(); const g = this.grid, pts = [];
