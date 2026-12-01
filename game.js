@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v14';
+const VERSION = 'v15';
 const CHANGES = [
+  ['v15', 'Mains : prise en charge du pincement « select » du casque · diagnostic des entrées'],
   ['v14', 'Numéro de version visible partout'],
   ['v13', 'Meubles qui réapparaissent · lueur orange · DÉPLACER TOUT · ENREGISTRER · jeu avec les mains'],
   ['v12', 'Point orange de fermeture plus petit'],
@@ -388,7 +389,17 @@ const Phys = {
 
 // ============================================================ ENTRÉES
 const Input = {
-  hands: { left: null, right: null }, mainRight: true, desk: { keys: {}, yaw: 0, pitch: 0, mx: 0, my: 0, look: false, fire: false },
+  hands: { left: null, right: null }, evt: new WeakMap(),
+  bindSession(session) {
+    const set = (e, k, v) => { const o = this.evt.get(e.inputSource) || {}; o[k] = v; this.evt.set(e.inputSource, o); };
+    session.addEventListener('selectstart', e => set(e, 'sel', true)); session.addEventListener('selectend', e => set(e, 'sel', false));
+    session.addEventListener('squeezestart', e => set(e, 'sq', true)); session.addEventListener('squeezeend', e => set(e, 'sq', false));
+  },
+  describe() {
+    const s = World.renderer.xr.getSession(); if (!s) return 'PC / téléphone';
+    const src = [...s.inputSources]; if (!src.length) return 'Aucune entrée détectée (ni manette ni main)';
+    return src.map(x => `${x.handedness === 'left' ? 'G' : x.handedness === 'right' ? 'D' : '?'}: ${x.hand ? 'main' : x.gamepad ? 'manette' : 'pointeur'}`).join(' · ') + (s.enabledFeatures ? ' · suivi des mains ' + (s.enabledFeatures.includes('hand-tracking') ? 'activé' : 'NON accordé') : '');
+  }, mainRight: true, desk: { keys: {}, yaw: 0, pitch: 0, mx: 0, my: 0, look: false, fire: false },
   init() {
     const r = World.renderer;
     for (let i = 0; i < 2; i++) {
@@ -433,7 +444,10 @@ const Input = {
       h.hist.push([now(), h.pos.clone()]); while (h.hist.length > 2 && now() - h.hist[0][0] > 0.12) h.hist.shift();
       if (h.hist.length > 1) { const [t0, p0] = h.hist[0]; h.vel.copy(h.pos).sub(p0).divideScalar(Math.max(0.016, now() - t0)); }
       h.prev = h.btn; const gp = h.src.gamepad;
-      if (h.src.hand && frame) h.btn = this.pinches(h, frame); else h.btn = gp ? gp.buttons.map(b => b.pressed) : [];
+      const ev = this.evt.get(h.src) || {};
+      if (h.src.hand && frame && h.src.hand.get && h.src.hand.get('thumb-tip')) { h.btn = this.pinches(h, frame); if (ev.sel) h.btn[0] = true; if (ev.sq) h.btn[1] = true; }
+      else if (gp && gp.buttons.length) { h.btn = gp.buttons.map(b => b.pressed); if (ev.sel) h.btn[0] = true; if (ev.sq) h.btn[1] = true; }
+      else h.btn = [!!ev.sel, !!ev.sq, false, false, false, false];
       h.axes = gp ? gp.axes : [];
       st[side] = h;
     }
@@ -1141,7 +1155,8 @@ const HUDX = {
     B.text(String(G.scores[G.side]), 0.1, 0.5, 64, G.side === 0 ? '#3fe0ff' : '#ff3d9a'); B.text(String(G.scores[1 - G.side]), 0.9, 0.5, 64, G.side === 0 ? '#ff3d9a' : '#3fe0ff');
     B.text('MANCHE ' + Math.max(1, G.round), 0.5, 0.22, 24, '#8ea6c0', 'center', 500); B.text(`${mm}:${ss}`, 0.5, 0.52, 52);
     const label = { setup: 'CONFIGURATION DE LA PIÈCE', wait: G.mode === 'solo' ? 'GÉNÉRATION DE L\'ARÈNE' : 'EN ATTENTE DE L\'ADVERSAIRE' + (Net.code && !Net.code.startsWith('PUB') ? ' · CODE ' + Net.code : ''), prep: 'PRÉPARATION · PORTAIL FERMÉ', combat: open ? 'COMBAT · PORTAIL OUVERT' : 'PORTAIL FERMÉ · RÉORGANISEZ-VOUS', end: 'FIN DE MANCHE', over: 'FIN DE PARTIE' }[G.phase] || '';
-    B.text(label, 0.5, 0.83, 22, '#ffc23d', 'center', 600); B.text(VERSION, 0.97, 0.12, 18, '#8ea6c0', 'right', 600); B.commit();
+    B.text(G.phase === 'setup' && this.diag ? this.diag.slice(0, 60) : label, 0.5, 0.83, G.phase === 'setup' ? 17 : 22, '#ffc23d', 'center', 600); B.text(VERSION, 0.97, 0.12, 18, '#8ea6c0', 'right', 600); B.commit();
+    if (!G.desktop && (this.diagT = (this.diagT || 0) - 0.2) <= 0) { this.diagT = 2; this.diag = Input.describe(); }
     if (me) {
       const P = this.wrist; P.frame(Zone.warn > 0.3 ? '#ff4455' : '#3fe0ff');
       P.text('VIE', 0.06, 0.16, 20, '#8ea6c0', 'left', 600); P.bar(0.2, 0.09, 0.74, 0.13, me.hp / MAXHP, '#50ffa0');
@@ -1218,7 +1233,7 @@ const Setup = {
   // ---------- Étape 1 : trouver le sol avec la manette
   floorMenu() {
     this.stage = 'floor'; this.minY = Infinity;
-    HUDX.openMenu('OÙ EST LE SOL ?', 'Posez une manette à plat sur le sol (elle ne peut pas le traverser), puis relevez-la et validez.', [
+    HUDX.openMenu('OÙ EST LE SOL ?', 'Posez une manette à plat sur le sol (ou pincez avec la main), puis validez. Entrées : ' + Input.describe(), [
       { label: 'VALIDER LE SOL', cb: () => this.confirmFloor(), color: '#50ffa0' },
       { label: 'RECOMMENCER', cb: () => { this.minY = Infinity; this.say('Reposez une manette au sol.'); } },
       { label: 'GARDER LE SOL DU CASQUE', cb: () => { World.floorY = 0; this.mainMenu(); } },
@@ -1660,7 +1675,7 @@ async function start(mode) {
   if (session) {
     World.renderer.xr.setReferenceSpaceType('local-floor'); await World.renderer.xr.setSession(session);
     World.renderer.xr.setFoveation?.(1);
-    session.addEventListener('end', () => location.reload());
+    session.addEventListener('end', () => location.reload()); Input.bindSession(session);
     Setup.start();
   } else {
     G.desktop = true; Flat.init(); World.renderer.domElement.style.display = 'block'; World.renderer.domElement.style.position = 'fixed'; World.renderer.domElement.style.inset = '0'; document.getElementById('deskHelp').style.display = IS_MOBILE ? 'none' : 'block';
