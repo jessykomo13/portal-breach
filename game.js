@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v23';
+const VERSION = 'v24';
 const CHANGES = [
+  ['v24', 'Ton propre bouclier est visible : couleur selon l\'énergie (bleu → rouge), clignote quand il est presque vide, flash quand il bloque une balle'],
   ['v23', 'Tuto dans une salle d\'entraînement à part, puis vraie partie · main sur la manette réglable (MAIN SUR MANETTE) · doigts qui bougent avec gâchette, grip, boutons et joystick'],
   ['v22', 'Bouton ← MENU : au poignet en casque (viser ou toucher + gâchette), en haut à gauche sur PC/téléphone, et dans les menus de la pièce'],
   ['v21', 'Tutoriel (manettes puis mains, étapes à passer) · coup de pied dans les grenades · coudes qui suivent le poignet · nouveaux pas des pieds · main autour de la manette'],
@@ -660,6 +661,7 @@ const Local = {
     this.recoil = Math.max(0, this.recoil - dt * 60);
     this.model.rotation.x = this.recoil * Math.PI / 180; this.model.position.z = this.recoil * 0.002;
     this.mount.visible = me.alive && !Setup.active;
+    this.myShield(dt);
     if (!me.alive || Setup.active || HUDX.menuOpen || Tuto.block) { this.shieldUp = false; if (Tuto.block) this.hideArc(); return; }
     if (Input.down(main, 4) || (main.axes && Math.abs(main.axes[2] || 0) > 0.7 && !this.stickLatch)) { this.cycle(); this.stickLatch = true; this.stats.cycles++; }
     if (main.axes && Math.abs(main.axes[2] || 0) < 0.3) this.stickLatch = false;
@@ -676,6 +678,24 @@ const Local = {
     else if (off && Input.up(off, 4)) this.throwNade('frag', main);
     else if (off && Input.up(off, 5)) this.throwNade('smoke', main);
     else if (this.cur !== 'frag' && this.cur !== 'smoke') this.hideArc();
+  },
+  // Mon bouclier : visible devant ma main libre (même forme et même place que celui que voit l'adversaire)
+  myShield(dt) {
+    if (!this.shMesh) {
+      const g = new THREE.Group(); g.position.set(0, 0.05, -0.12);
+      const fill = mesh(new THREE.CircleGeometry(0.38, 6), M.add(0x40a0ff, 0.22), g); fill.material.side = THREE.DoubleSide; fill.material.depthWrite = false;
+      const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([...Array(6)].map((_, i) => V3(Math.cos(i * Math.PI / 3) * 0.38, Math.sin(i * Math.PI / 3) * 0.38, 0))), new THREE.LineBasicMaterial({ color: 0x80d0ff, transparent: true, opacity: 0.9 }));
+      const inner = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([...Array(6)].map((_, i) => V3(Math.cos(i * Math.PI / 3) * 0.2, Math.sin(i * Math.PI / 3) * 0.2, 0))), new THREE.LineBasicMaterial({ color: 0x80d0ff, transparent: true, opacity: 0.4 }));
+      g.add(edge, inner); this.offMount.add(g); this.shMesh = { g, fill, edge, inner, a: 0, hit: 0 };
+    }
+    const S = this.shMesh, me = this.me, e = me ? me.shield / 100 : 0;
+    S.a = lerp(S.a, this.shieldUp ? 1 : 0, 1 - Math.exp(-dt * 14)); S.hit = Math.max(0, S.hit - dt * 4);
+    S.g.visible = S.a > 0.02; if (!S.g.visible) return;
+    const c = new THREE.Color().setHSL(lerp(0.0, 0.58, e), 1, 0.6 + S.hit * 0.3), flick = e < 0.2 ? 0.6 + 0.4 * Math.sin(now() * 40) : 1;
+    S.g.scale.setScalar(0.85 + 0.15 * S.a);
+    S.fill.material.color.copy(c); if (S.fill.material.uniforms?.c) S.fill.material.uniforms.c.value.copy(c);
+    S.fill.material.opacity = (0.12 + 0.2 * e + S.hit * 0.4) * S.a * flick;
+    S.edge.material.color.copy(c); S.edge.material.opacity = 0.9 * S.a * flick; S.inner.material.color.copy(c); S.inner.material.opacity = 0.4 * S.a * flick;
   },
   // Vitesse de lancer visée : direction de la main de tir, ~10 m/s, avec un peu d'élévation
   aimVel(h) { const d = V3(0, 0, -1).applyQuaternion(h.q); return d.multiplyScalar(10).add(V3(0, 2.2, 0)); },
@@ -987,7 +1007,8 @@ const Client = {
   onEvent(ev) {
     switch (ev.t) {
       case 'room': G.layouts[ev.side] = ev.L; if (ev.side === G.side) Zone.obs = ev.L.obs; Match.rebuildRooms(); break;
-      case 'shot': if (ev.s !== G.side) { const W = WEAPONS[ev.w]; Audio.play(W.sfx, V3(...ev.o), 1); FX.shot(W, V3(...ev.o), ev.e.map(a => V3(...a)), ev.k); } break;
+      case 'shot': if (ev.s !== G.side && ev.k && ev.k.includes('shield') && Local.shMesh && Local.shieldUp) { Local.shMesh.hit = 1; Input.pulse('off', 0.6, 60); }
+      if (ev.s !== G.side) { const W = WEAPONS[ev.w]; Audio.play(W.sfx, V3(...ev.o), 1); FX.shot(W, V3(...ev.o), ev.e.map(a => V3(...a)), ev.k); } break;
       case 'hurt': if (ev.s === G.side) { HUDX.damage(ev.d); Audio.play('hurt', null, 0.7); Input.pulse('main', 0.8, 120); Input.pulse('off', 0.8, 120); } else G.players[ev.s]?.avatar?.userData && (G.players[ev.s].flash = 1); break;
       case 'hit': if (ev.s === G.side) { HUDX.hitMarker(ev.head); Audio.play('hit', null, ev.head ? 0.8 : 0.5); } break;
       case 'dead': { const p = G.players[ev.s]; if (p) FX.burst(p.head.clone(), 0x40c0ff, 70, 3, 1); break; }
