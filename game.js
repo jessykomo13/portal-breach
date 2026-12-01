@@ -1033,11 +1033,11 @@ const HUDX = {
     const P = this.menu; P.frame('#3fe0ff'); P.text(this.menuTitle, 0.5, 0.12, 64); P.text(this.menuSub || '', 0.5, 0.24, 28, '#8ea6c0', 'center', 500);
     const n = this.buttons.length, cols = n > 4 ? 2 : 1;
     this.buttons.forEach((b, i) => {
-      const c = i % cols, r = Math.floor(i / cols), w = cols === 2 ? 0.42 : 0.6, x = cols === 2 ? 0.06 + c * 0.46 : 0.2, y = 0.32 + r * 0.13;
-      b.rect = [x, y, w, 0.1]; const X = P.x, W = P.c.width, H = P.c.height;
-      X.fillStyle = i === this.hover ? 'rgba(63,224,255,0.35)' : 'rgba(63,224,255,0.1)'; X.fillRect(x * W, y * H, w * W, 0.1 * H);
-      X.strokeStyle = b.color || '#3fe0ff'; X.lineWidth = 3; X.strokeRect(x * W, y * H, w * W, 0.1 * H);
-      P.text(b.label, x + w / 2, y + 0.05, 30, '#e6f6ff');
+      const c = i % cols, r = Math.floor(i / cols), w = cols === 2 ? 0.42 : 0.6, x = cols === 2 ? 0.06 + c * 0.46 : 0.2, bh = n > 10 ? 0.085 : 0.1, y = (n > 10 ? 0.3 : 0.32) + r * (n > 10 ? 0.108 : 0.13);
+      b.rect = [x, y, w, bh]; const X = P.x, W = P.c.width, H = P.c.height;
+      X.fillStyle = i === this.hover ? 'rgba(63,224,255,0.35)' : 'rgba(63,224,255,0.1)'; X.fillRect(x * W, y * H, w * W, bh * H);
+      X.strokeStyle = b.color || '#3fe0ff'; X.lineWidth = 3; X.strokeRect(x * W, y * H, w * W, bh * H);
+      P.text(b.label, x + w / 2, y + bh / 2, n > 10 ? 27 : 30, '#e6f6ff');
     });
     P.commit();
   },
@@ -1175,6 +1175,7 @@ const Setup = {
       b('AJOUTER UN MEUBLE', () => { this.tool = 'poly'; this.clicks = []; this.say('Visez le sol et cliquez le contour du meuble (autant de points que voulu). Recliquez le 1er point pour fermer.'); }, '#ffc23d'),
       b('REFAIRE LE SOL', () => this.floorMenu()),
       b('ANNULER (B)', () => this.undo(), '#ffc23d'),
+      b('DÉPLACER UN MEUBLE', () => { this.tool = 'move'; this.say('Visez un meuble, maintenez la gâchette et déplacez-le · joystick = tourner · relâchez pour le poser.'); }, '#50b0ff'),
       b('SUPPRIMER UN MEUBLE', () => { this.tool = 'delete'; this.say('Visez un meuble (bleu) + gâchette pour le supprimer.'); }, '#ff4455'),
       b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.cleared = true; prefs.set('room', null); this.preview(); this.say('Tout est effacé (y compris la pièce enregistrée).'); }, '#ff4455'),
       b('VALIDER', () => this.validate(), '#50ffa0'),
@@ -1214,6 +1215,7 @@ const Setup = {
       return;
     }
     if (this.tool === 'delete') { this.deleteStep(h); return; }
+    if (this.tool === 'move') { this.moveStep(h); return; }
     if (this.tool === 'height') { this.heightStep(h); return; }
     const p = this.floorHit(), overMenu = HUDX.hover >= 0 || HUDX.onMenu(h);
     if ((this.tool === 'poly' || this.tool === 'zone') && this.clicks.length >= 3 && Input.down(h, 0) && !overMenu) {
@@ -1257,6 +1259,26 @@ const Setup = {
       this.local.obs.push(o); this.pending = null; this.hMesh = null; this.tool = 'poly'; Audio.play('place'); Input.pulse('main', 0.7, 80);
       this.say(`Meuble ajouté (${o.h.toFixed(2)} m de haut, ${this.local.obs.length} au total). Cliquez le contour du suivant, ou choisissez un autre outil.`); this.preview();
     }
+  },
+  // Déplacer : on attrape le meuble visé, il suit le point visé au sol (en gardant le décalage), joystick pour tourner
+  moveStep(h) {
+    const hitFloor = () => this.floorHit();
+    if (!this.grab) {
+      const m = this.aimedObstacle(h); if (m) m.material.color.setHex(0x50ffa0);
+      if (m && HUDX.hover < 0 && !HUDX.onMenu(h) && Input.down(h, 0)) {
+        const o = this.local.obs[m.userData.obs], p = hitFloor() || V3(o.x, 0, o.z);
+        this.grab = { o, mesh: m, dx: o.x - p.x, dz: o.z - p.z, x0: o.x, z0: o.z, yaw0: o.yaw || 0, pts0: o.pts ? o.pts.map(q => q.slice()) : null, rot: 0 };
+        Input.pulse('main', 0.4, 40); Audio.play('click');
+      }
+      return;
+    }
+    const g = this.grab, o = g.o, p = hitFloor();
+    if (p) { o.x = p.x + g.dx; o.z = p.z + g.dz; }
+    const ax = h.axes ? (h.axes[2] || 0) : 0; if (Math.abs(ax) > 0.3) g.rot -= ax * 1.6 * 0.016;
+    if (o.pts) { const c = Math.cos(g.rot), sn = Math.sin(g.rot); o.pts = g.pts0.map(([x, z]) => { const X = x - g.x0, Z = z - g.z0; return [o.x + X * c + Z * sn, o.z - X * sn + Z * c]; }); }
+    else o.yaw = g.yaw0 + g.rot;
+    g.mesh.position.set(o.x, 0, o.z); g.mesh.rotation.y = o.pts ? g.rot : o.yaw; if (o.pts) g.mesh.position.set(g.x0 + (o.x - g.x0), 0, g.z0 + (o.z - g.z0));
+    if (Input.up(h, 0)) { this.grab = null; Audio.play('place'); Input.pulse('main', 0.5, 50); this.preview(); this.say('Meuble posé. Attrapez-en un autre ou choisissez un outil.'); }
   },
   deleteStep(h) {
     const m = this.aimedObstacle(h); if (m) m.material.color.setHex(0xff4455);
