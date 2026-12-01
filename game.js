@@ -83,7 +83,7 @@ const Geo = {
     for (let i = 0; i < poly.length; i++) { const c = poly[i], p = poly[(i + poly.length - 1) % poly.length]; const ci = c[1] * sign >= 0, pi = p[1] * sign >= 0; if (ci) { if (!pi) out.push(ix(p, c)); out.push(c); } else if (pi) out.push(ix(p, c)); }
     return out;
   },
-  walls(poly, h) { const w = []; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; if (Math.abs(a[1]) < 0.02 && Math.abs(b[1]) < 0.02) continue; if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.1) w.push([a[0], a[1], b[0], b[1], h]); } return w; },
+  walls(poly, h) { const w = []; for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length]; if (Math.abs(a[1]) < 0.6 && Math.abs(b[1]) < 0.6 && Math.abs(a[1] - b[1]) < 0.3) continue; if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.1) w.push([a[0], a[1], b[0], b[1], h]); } return w; },
 };
 
 // Arène IA générée (déterministe), dans l'espace arène, côté 1
@@ -146,7 +146,7 @@ const World = {};
   scene.add(new THREE.HemisphereLight(0x9fbfff, 0x201828, 0.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 4, 1); scene.add(sun);
   const arena = new THREE.Group(); arena.matrixAutoUpdate = true; scene.add(arena);
-  Object.assign(World, { renderer: r, scene, camera, arena, head: V3(0, 1.65, 0), headQ: new THREE.Quaternion() });
+  Object.assign(World, { renderer: r, scene, camera, arena, head: V3(0, 1.65, 0), headQ: new THREE.Quaternion(), floorY: 0 });
   addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); r.setSize(innerWidth, innerHeight); });
 }
 
@@ -627,7 +627,8 @@ const Host = {
   handle(side, m) {
     const p = G.players[side]; if (!p) return;
     if (m.t === 'pose') applyPose(p, m.p);
-    else if (m.t === 'room') { G.layouts[side] = m.L; emit({ t: 'room', side, L: m.L }); }
+    else if (m.t === 'room') { if (!m.L.stylized) m.L.obs = sanitizeObstacles(m.L.obs, m.L.floor); G.layouts[side] = m.L; emit({ t: 'room', side, L: m.L }); }
+    else if (m.t === 'ghost') { const L = G.layouts[side]; if (L) { const i = L.obs.findIndex(o => Math.hypot(o.x - m.x, o.z - m.z) < 0.05); if (i >= 0) { L.obs.splice(i, 1); G.layouts[side] = { ...L, obs: [...L.obs] }; emit({ t: 'room', side, L: G.layouts[side] }); } } }
     else if (m.t === 'fire') { if (G.phase === 'combat' && p.alive) { const o = V3(...m.o), d = V3(...m.d).normalize(); const r = resolveShot(side, m.w, o, d, m.seed, true); emit({ t: 'shot', s: side, w: m.w, o: m.o, e: r.ends.map(v => v.toArray()), k: r.kinds }); } }
     else if (m.t === 'nade') { const k = m.type === 'frag' ? 'frag' : 'smoke'; if (p[k] > 0 && p.alive && (G.phase === 'combat' || G.phase === 'prep')) { p[k]--; G.grenades.push({ id: G.nextId++, type: k, p: V3(...m.p), v: V3(...m.v).clampLength(0, 17), t: 0, fuse: k === 'frag' ? 2.8 : 1.6, src: side }); } }
     else if (m.t === 'bar') { if (G.phase === 'prep' && p.bar > 0 && Math.sign(m.z) === SIDE_SIGN(side) && Math.abs(m.z) > 0.4) { p.bar--; G.barricades.push({ id: G.nextId++, x: m.x, z: m.z, yaw: m.yaw, hp: 320, side }); Phys.rebuild(); emit({ t: 'bars', b: G.barricades.map(b => [b.id, b.x, b.z, b.yaw, b.hp]) }); } }
@@ -710,7 +711,7 @@ const Client = {
   nades: new Map(), bars: new Map(), lastPhase: null,
   onEvent(ev) {
     switch (ev.t) {
-      case 'room': G.layouts[ev.side] = ev.L; Match.rebuildRooms(); break;
+      case 'room': G.layouts[ev.side] = ev.L; if (ev.side === G.side) Zone.obs = ev.L.obs; Match.rebuildRooms(); break;
       case 'shot': if (ev.s !== G.side) { const W = WEAPONS[ev.w]; Audio.play(W.sfx, V3(...ev.o), 1); FX.shot(W, V3(...ev.o), ev.e.map(a => V3(...a)), ev.k); } break;
       case 'hurt': if (ev.s === G.side) { HUDX.damage(ev.d); Audio.play('hurt', null, 0.7); Input.pulse('main', 0.8, 120); Input.pulse('off', 0.8, 120); } else G.players[ev.s]?.avatar?.userData && (G.players[ev.s].flash = 1); break;
       case 'hit': if (ev.s === G.side) { HUDX.hitMarker(ev.head); Audio.play('hit', null, ev.head ? 0.8 : 0.5); } break;
@@ -935,8 +936,9 @@ class Bot {
 // ============================================================ ZONE DE JEU (sécurité)
 const Zone = {
   poly: [], side: 0, outT: 0, beepT: 0, warn: 0, armedCombat: false, armedPortal: false, ring: null,
+  obs: [], ghostT: new Map(),
   setup(L, side) {
-    this.poly = L.floor; this.side = side; if (this.ring) World.arena.remove(this.ring);
+    this.poly = L.floor; this.side = side; this.obs = L.obs; if (this.ring) World.arena.remove(this.ring);
     this.ring = new THREE.Group();
     for (let i = 0; i < this.poly.length; i++) { const [ax, az] = this.poly[i], [bx, bz] = this.poly[(i + 1) % this.poly.length]; const len = Math.hypot(bx - ax, bz - az); if (len < 0.05) continue;
       const m = mesh(new THREE.PlaneGeometry(len, 2.4, Math.ceil(len * 5), 12), new THREE.MeshBasicMaterial({ color: 0xff3050, wireframe: true, transparent: true, opacity: 0, depthWrite: false }), this.ring, (ax + bx) / 2, 1.2, (az + bz) / 2); m.rotation.y = Math.atan2(-(bz - az), bx - ax); }
@@ -953,6 +955,15 @@ const Zone = {
     if (inGame && dp < -0.03 && insideAperture(h.x, h.y) && G.players[G.side]?.alive) { Net.act({ t: 'zone', portal: true }); HUDX.msg('PORTAIL TRAVERSÉ', 'Le portail ne se franchit jamais physiquement', 3, '#ff4455'); }
     if (G.phase === 'combat' && (d < -0.15 || dp < -0.03)) { this.outT += dt; if (this.outT > 0.75) { this.outT = -99; Net.act({ t: 'zone', portal: false }); HUDX.msg('SORTIE DE ZONE', 'Manche perdue', 3, '#ff4455'); } } else if (this.outT > 0) this.outT = 0;
     if (G.phase !== 'combat') this.outT = 0;
+    // Anti-triche : un "meuble" que le corps traverse n'existe pas → il est retiré pour les deux joueurs
+    const torso = V3(h.x, h.y - 0.45, h.z);
+    for (const o of this.obs) {
+      if (o.removed) continue;
+      const X = torso.x - o.x, Z = torso.z - o.z, c = Math.cos(o.yaw), sn = Math.sin(o.yaw), lx = X * c - Z * sn, lz = X * sn + Z * c;
+      const inside = torso.y < o.h - 0.05 && (o.shape === 'col' ? Math.hypot(X, Z) < o.w / 2 - 0.12 : Math.abs(lx) < o.w / 2 - 0.12 && Math.abs(lz) < (o.d || o.w) / 2 - 0.12);
+      const t = inside ? (this.ghostT.get(o) || 0) + dt : 0; this.ghostT.set(o, t);
+      if (t > 0.6) { o.removed = true; Net.act({ t: 'ghost', x: o.x, z: o.z }); HUDX.msg('MEUBLE FANTÔME', 'Vous l\'avez traversé : il est retiré de la partie', 3, '#ffc23d'); }
+    }
   },
 };
 
@@ -1037,101 +1048,224 @@ const HUDX = {
 };
 
 // ============================================================ CONFIGURATION DE LA PIÈCE (en XR)
+// Grille de hauteur : sert à détecter automatiquement les meubles dans la zone (capteur de profondeur ou balayage manette)
+class HeightGrid {
+  constructor(poly, cell = 0.08) { const b = Geo.bounds(poly); this.b = b; this.cell = cell; this.w = Math.ceil(b.w / cell) + 1; this.h = Math.ceil(b.d / cell) + 1; this.v = new Float32Array(this.w * this.h); this.n = new Uint16Array(this.w * this.h); this.poly = poly; }
+  add(x, y, z) {
+    if (y < 0.15 || y > 2.3) return;
+    const i = Math.floor((x - this.b.x0) / this.cell), j = Math.floor((z - this.b.z0) / this.cell); if (i < 0 || j < 0 || i >= this.w || j >= this.h) return;
+    if (Geo.sdist([x, z], this.poly) < 0.12) return; // ignore les murs
+    const k = i * this.h + j; this.v[k] = Math.max(this.v[k], y); this.n[k] = Math.min(65000, this.n[k] + 1);
+  }
+  count() { let c = 0; for (let k = 0; k < this.v.length; k++) if (this.v[k] > 0) c++; return c; }
+  // Regroupe les cellules occupées en meubles (boîte orientée ou cylindre)
+  objects(minHits, dilate) {
+    const W = this.w, H = this.h, occ = new Uint8Array(W * H), ht = new Float32Array(W * H);
+    for (let k = 0; k < occ.length; k++) if (this.v[k] > 0 && this.n[k] >= minHits) { occ[k] = 1; ht[k] = this.v[k]; }
+    for (let it = 0; it < dilate; it++) { const o2 = occ.slice(), h2 = ht.slice(); for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) { const k = i * H + j; if (occ[k]) continue; let best = 0, c = 0; for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < W && b < H && occ[a * H + b]) { c++; best = Math.max(best, ht[a * H + b]); } } if (c >= 2) { o2[k] = 1; h2[k] = best; } } occ.set(o2); ht.set(h2); }
+    const seen = new Uint8Array(W * H), out = [];
+    for (let s0 = 0; s0 < W * H; s0++) {
+      if (!occ[s0] || seen[s0]) continue;
+      const cells = [], st = [s0]; seen[s0] = 1;
+      while (st.length) { const k = st.pop(), i = Math.floor(k / H), j = k % H; cells.push([this.b.x0 + (i + 0.5) * this.cell, this.b.z0 + (j + 0.5) * this.cell, ht[k]]); for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) { const a = i + di, b = j + dj, kk = a * H + b; if (a >= 0 && b >= 0 && a < W && b < H && occ[kk] && !seen[kk] && Math.abs(ht[kk] - ht[k]) < 0.35) { seen[kk] = 1; st.push(kk); } } }
+      if (cells.length < 5) continue;
+      // boîte de surface minimale (essai des orientations tous les 5°)
+      let best = null;
+      for (let deg = 0; deg < 90; deg += 5) { const yaw = deg * Math.PI / 180, c = Math.cos(yaw), sn = Math.sin(yaw); let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity; for (const [x, z] of cells) { const lx = x * c - z * sn, lz = x * sn + z * c; x0 = Math.min(x0, lx); x1 = Math.max(x1, lx); z0 = Math.min(z0, lz); z1 = Math.max(z1, lz); } const area = (x1 - x0 + this.cell) * (z1 - z0 + this.cell); if (!best || area < best.area) best = { area, yaw, x0, x1, z0, z1, c, sn }; }
+      const w = best.x1 - best.x0 + this.cell, d = best.z1 - best.z0 + this.cell, lcx = (best.x0 + best.x1) / 2, lcz = (best.z0 + best.z1) / 2;
+      const hs = cells.map(c => c[2]).sort((a, b) => a - b), h = hs[Math.floor(hs.length * 0.85)];
+      let outside = 0; for (const [cx, cz] of cells) { const lx = cx * best.c - cz * best.sn - lcx, lz = cx * best.sn + cz * best.c - lcz; if ((lx / (w / 2)) ** 2 + (lz / (d / 2)) ** 2 > 1.15) outside++; }
+      const round = Math.abs(w - d) < Math.max(w, d) * 0.2 && outside / cells.length < 0.07;
+      const x = lcx * best.c + lcz * best.sn, z = -lcx * best.sn + lcz * best.c;
+      out.push(round ? { shape: 'col', x, z, w: (w + d) / 2, d: (w + d) / 2, h, yaw: 0 } : { shape: 'box', x, z, w, d, h, yaw: best.yaw });
+    }
+    return out;
+  }
+}
+
+// Règles anti-triche communes (client et hôte) : pas de meubles en masse, pas de murs de couverture fictifs
+function sanitizeObstacles(obs, floor) {
+  const area = Math.max(1, Geo.bounds(floor).w * Geo.bounds(floor).d); let used = 0; const out = [];
+  for (const o of obs) {
+    const w = clamp(o.w, 0.1, 2.6), d = clamp(o.d || o.w, 0.1, 2.6), h = clamp(o.h, 0.1, 2.2), a = w * d;
+    if (out.length >= 14 || used + a > area * 0.4) continue;
+    used += a; out.push({ ...o, w, d, h });
+  }
+  return out;
+}
+
+// ============================================================ CONFIGURATION DE LA PIÈCE (en XR)
 const Setup = {
-  active: false, local: null, tool: 'portal', clicks: [], group: new THREE.Group(), laser: null, ghost: null, sensed: null, imported: false, info: '',
+  active: false, stage: 'floor', local: null, tool: 'none', clicks: [], group: new THREE.Group(), laser: null, ghost: null, sensed: null, imported: false, info: '',
+  minY: Infinity, floorMesh: null, grid: null, scanMode: null, scanPts: null, lastScanDraw: 0,
   start() {
     this.active = true; World.scene.add(this.group);
     this.laser = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(), V3(0, 0, -6)]), new THREE.LineBasicMaterial({ color: 0x66ddff })); World.scene.add(this.laser);
     this.ghost = mesh(new THREE.TorusGeometry(1, 0.03, 8, 64), M.add(0xc050ff, 0.8), World.scene); this.ghost.scale.set(RX, RY, 1); this.ghost.visible = false;
+    this.floorMesh = new THREE.GridHelper(4, 20, 0x50ffa0, 0x2a8060); World.scene.add(this.floorMesh); this.floorMesh.visible = false;
     this.local = { floor: [], obs: [], ceiling: 2.5, portal: null };
-    this.info = prefs.get('room', null) ? 'Visez le sol où se trouvait le portail : vos meubles enregistrés seront replacés.' : 'Visez le sol (idéalement contre un mur dégagé) et appuyez sur la gâchette pour placer le portail.';
-    this.menu();
+    this.floorMenu();
   },
-  menu() {
+  // ---------- Étape 1 : trouver le sol avec la manette
+  floorMenu() {
+    this.stage = 'floor'; this.minY = Infinity;
+    HUDX.openMenu('OÙ EST LE SOL ?', 'Posez une manette à plat sur le sol (elle ne peut pas le traverser), puis relevez-la et validez.', [
+      { label: 'VALIDER LE SOL', cb: () => this.confirmFloor(), color: '#50ffa0' },
+      { label: 'RECOMMENCER', cb: () => { this.minY = Infinity; this.say('Reposez une manette au sol.'); } },
+      { label: 'GARDER LE SOL DU CASQUE', cb: () => { World.floorY = 0; this.mainMenu(); } },
+    ]);
+  },
+  confirmFloor() {
+    if (!isFinite(this.minY)) { this.say('Aucune manette détectée près du sol : posez-la par terre.'); return; }
+    World.floorY = this.minY - 0.025; // l'origine du rayon est ~2,5 cm au-dessus du point de contact
+    Audio.play('place'); Input.pulse('main', 0.6, 80); this.mainMenu();
+  },
+  // ---------- Étape 2 : pièce, meubles, portail
+  mainMenu() {
+    this.stage = 'room'; this.floorMesh.visible = true; this.floorMesh.position.y = World.floorY + 0.005;
+    this.info = prefs.get('room', null) ? 'Sol calé. Placez le portail au même endroit qu\'avant : vos meubles seront replacés.' : 'Sol calé. Placez le portail (contre un mur dégagé), puis tracez la zone et scannez les meubles.';
     const b = (label, cb, color) => ({ label, cb, color });
     HUDX.openMenu('ZONE DE JEU', this.info, [
       b('PLACER LE PORTAIL', () => { this.tool = 'portal'; this.say('Visez le sol + gâchette.'); }, '#c050ff'),
-      b('IMPORTER (CAPTEURS)', () => this.importSensors()),
-      b('AJOUTER UN MEUBLE', () => { this.tool = 'furn'; this.clicks = []; this.say('Visez le sol : 1er coin du meuble + gâchette.'); }, '#ffc23d'),
-      b('TRACER LA ZONE', () => { this.tool = 'zone'; this.clicks = []; this.say('Cliquez les coins au sol, puis A/X pour fermer.'); }),
-      b('SUPPRIMER LE DERNIER', () => { this.local.obs.pop(); this.preview(); }),
+      b('TRACER LA ZONE', () => { this.tool = 'zone'; this.clicks = []; this.say('Cliquez les coins de la zone au sol, puis A/X pour fermer.'); }),
+      b('SCANNER LES MEUBLES', () => this.startScan(), '#ffc23d'),
+      b('IMPORTER (CASQUE)', () => this.importSensors()),
+      b('MEUBLE CARRÉ', () => { this.tool = 'furn'; this.clicks = []; this.say('Visez le sol : 1er coin + gâchette.'); }),
+      b('MEUBLE ROND', () => { this.tool = 'round'; this.clicks = []; this.say('Visez le centre du meuble au sol + gâchette.'); }),
+      b('ANNULER LE DERNIER', () => { this.local.obs.pop(); this.preview(); }),
+      b('REFAIRE LE SOL', () => this.floorMenu()),
+      b('TOUT EFFACER', () => { this.local.obs = []; this.local.floor = []; this.preview(); this.say('Meubles et zone effacés.'); }, '#ff4455'),
       b('VALIDER', () => this.validate(), '#50ffa0'),
     ]);
   },
   say(t) { this.info = t; HUDX.menuSub = t; HUDX.drawMenu(); },
-  floorHit() { const h = Input.state?.main; if (!h) return null; const d = V3(0, 0, -1).applyQuaternion(h.q); if (d.y > -0.05) return null; const t = -h.pos.y / d.y; return t < 8 ? h.pos.clone().addScaledVector(d, t) : null; },
+  floorHit() { const h = Input.state?.main; if (!h) return null; const d = V3(0, 0, -1).applyQuaternion(h.q); if (d.y > -0.05) return null; const t = (World.floorY - h.pos.y) / d.y; return t > 0 && t < 8 ? h.pos.clone().addScaledVector(d, t) : null; },
+  hy(p) { return p.y - World.floorY; },
   update(frame) {
-    const h = Input.state?.main; if (!h) return;
+    const S = Input.state, h = S?.main; if (!h) return;
     this.laser.position.copy(h.pos); this.laser.quaternion.copy(h.q);
     if (frame && (frame.detectedPlanes || frame.detectedMeshes)) this.sensed = frame;
-    if (this.tool === 'furn' && this.clicks.length === 3) { this.heightClick(); return; }
+    if (this.stage === 'floor') {
+      for (const c of [S.main, S.off]) if (c) this.minY = Math.min(this.minY, c.pos.y);
+      if (isFinite(this.minY)) { this.floorMesh.visible = true; this.floorMesh.position.y = this.minY - 0.02; }
+      return;
+    }
+    if (this.tool === 'scan') { this.scanStep(frame); return; }
+    if ((this.tool === 'furn' || this.tool === 'round') && this.clicks.length === (this.tool === 'furn' ? 3 : 2)) { this.heightClick(); return; }
     const p = this.floorHit(), overMenu = HUDX.hover >= 0;
     this.ghost.visible = this.tool === 'portal' && !!p;
-    if (p && this.tool === 'portal') { const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize(); this.ghost.position.set(p.x, RY, p.z); this.ghost.rotation.y = Math.atan2(dir.x, dir.z); }
-    if (!p || overMenu || !Input.down(h, 0)) { if (this.tool === 'zone' && Input.down(h, 4) && this.clicks.length >= 3) { this.local.floor = this.clicks.map(c => [c.x, c.z]); this.clicks = []; this.tool = 'none'; this.say('Zone tracée.'); this.preview(); } return; }
+    if (p && this.tool === 'portal') { const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize(); this.ghost.position.set(p.x, World.floorY + RY, p.z); this.ghost.rotation.y = Math.atan2(dir.x, dir.z); }
+    if (!p || overMenu || !Input.down(h, 0)) { if (this.tool === 'zone' && Input.down(h, 4) && this.clicks.length >= 3) { this.local.floor = this.clicks.map(c => [c.x, c.z]); this.clicks = []; this.tool = 'none'; this.say('Zone tracée. Scannez maintenant les meubles.'); this.preview(); } return; }
     Audio.play('place', null, 0.5); Input.pulse('main', 0.4, 40);
     if (this.tool === 'portal') {
       const dir = World.head.clone().sub(p); dir.y = 0; dir.normalize();
       const portal = { x: p.x, z: p.z, dx: dir.x, dz: dir.z }, saved = prefs.get('room', null);
-      if (saved && !this.imported) { const r = fromRelative(saved, portal); this.local.floor = r.floor; this.local.obs = r.obs; this.local.ceiling = r.ceiling; }
+      if (saved && !this.imported && !this.local.obs.length) { const r = fromRelative(saved, portal); this.local.floor = r.floor; this.local.obs = r.obs; this.local.ceiling = r.ceiling; }
       this.local.portal = portal; this.tool = 'none';
-      if (this.local.floor.length < 3) this.local.floor = fromRelative({ floor: [[-1.75, 0.2], [-1.75, 4.2], [1.75, 4.2], [1.75, 0.2]], obs: [] }, portal).floor;
-      this.say(this.imported || saved ? 'Portail placé. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : ajoutez vos meubles ou tracez la zone.');
-    } else if (this.tool === 'furn') {
-      this.clicks.push(p);
-      if (this.clicks.length === 1) this.say('2e coin (même côté) + gâchette.');
-      else if (this.clicks.length === 2) this.say('Profondeur : visez le côté opposé + gâchette.');
-      else if (this.clicks.length === 3) this.say('Placez la main au sommet du meuble + gâchette (sans viser le sol : levez la main).');
-    } else if (this.tool === 'zone') this.clicks.push(p);
+      if (this.local.floor.length < 3) this.local.floor = fromRelative({ floor: [[-1.75, 0], [-1.75, 4.2], [1.75, 4.2], [1.75, 0]], obs: [] }, portal).floor;
+      this.say(saved ? 'Portail placé, meubles replacés. Vérifiez puis VALIDER.' : 'Portail placé. Zone par défaut 3,5 × 4 m : tracez-la si besoin, puis SCANNER LES MEUBLES.');
+    } else this.clicks.push(p);
+    if (this.tool === 'furn') this.say(['', '2e coin (même côté) + gâchette.', 'Côté opposé + gâchette.', 'Posez la manette SUR le dessus du meuble + gâchette.'][this.clicks.length]);
+    if (this.tool === 'round') this.say(this.clicks.length === 1 ? 'Visez le bord du meuble + gâchette.' : 'Posez la manette SUR le dessus du meuble + gâchette.');
     this.preview();
   },
-  heightClick() { // 4e clic du meuble : hauteur de la main (gâchette sans viser le sol)
+  heightClick() {
     const h = Input.state?.main; if (!h || HUDX.hover >= 0 || !Input.down(h, 0)) return;
-    const [a, b, c] = this.clicks, ex = b.x - a.x, ez = b.z - a.z, w = Math.hypot(ex, ez); if (w < 0.1) { this.clicks = []; return; }
-    const ux = ex / w, uz = ez / w, nx = -uz, nz = ux, depth = (c.x - a.x) * nx + (c.z - a.z) * nz;
-    const cx = a.x + ux * w / 2 + nx * depth / 2, cz = a.z + uz * w / 2 + nz * depth / 2;
-    this.local.obs.push({ shape: 'box', x: cx, z: cz, w, d: Math.abs(depth), h: clamp(h.pos.y, 0.15, 2.4), yaw: Math.atan2(-uz, ux) });
+    const top = clamp(this.hy(h.pos), 0.15, 2.2);
+    if (this.tool === 'round') { const [c, e] = this.clicks, r = Math.max(0.1, Math.hypot(e.x - c.x, e.z - c.z)); this.local.obs.push({ shape: 'col', x: c.x, z: c.z, w: r * 2, d: r * 2, h: top, yaw: 0 }); }
+    else {
+      const [a, b, c] = this.clicks, ex = b.x - a.x, ez = b.z - a.z, w = Math.hypot(ex, ez); if (w < 0.1) { this.clicks = []; return; }
+      const ux = ex / w, uz = ez / w, nx = -uz, nz = ux, depth = (c.x - a.x) * nx + (c.z - a.z) * nz;
+      this.local.obs.push({ shape: 'box', x: a.x + ux * w / 2 + nx * depth / 2, z: a.z + uz * w / 2 + nz * depth / 2, w, d: Math.abs(depth), h: top, yaw: Math.atan2(-uz, ux) });
+    }
     this.clicks = []; this.say('Meuble ajouté (' + this.local.obs.length + ').'); Audio.play('click'); this.preview();
   },
+  // ---------- Scan automatique des meubles dans la zone
+  startScan() {
+    if (this.local.floor.length < 3) { this.say('Placez d\'abord le portail ou tracez la zone.'); return; }
+    this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z]));
+    this.tool = 'scan'; this.scanStart = now();
+    const session = World.renderer.xr.getSession(), depth = session && session.depthUsage === 'cpu-optimized';
+    this.scanMode = depth ? 'depth' : 'sweep';
+    HUDX.openMenu('SCAN DES MEUBLES', depth
+      ? 'Capteur de profondeur actif : regardez lentement toute la zone (meubles, coins) pendant 15 à 30 s.'
+      : 'Maintenez la gâchette et passez la manette sur le DESSUS de chaque meuble (toute la surface, ronds compris).', [
+      { label: 'TERMINER LE SCAN', cb: () => this.finishScan(), color: '#50ffa0' },
+      { label: 'ANNULER', cb: () => { this.tool = 'none'; this.clearScanPreview(); this.mainMenu(); } },
+    ]);
+  },
+  scanStep(frame) {
+    const S = Input.state, g = this.grid, fy = World.floorY;
+    if (this.scanMode === 'sweep') {
+      for (const c of [S.main, S.off]) if (c && Input.held(c, 0) && HUDX.hover < 0) { g.add(c.pos.x, c.pos.y - fy - 0.03, c.pos.z); g.add(c.pos.x, c.pos.y - fy - 0.03, c.pos.z); g.add(c.pos.x, c.pos.y - fy - 0.03, c.pos.z); Input.pulse(c === S.main ? 'main' : 'off', 0.05, 10); }
+    } else if (frame) {
+      const ref = World.renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(ref);
+      if (pose) for (const view of pose.views) {
+        let di = null; try { di = frame.getDepthInformation(view); } catch { }
+        if (!di) continue;
+        const inv = new THREE.Matrix4().fromArray(view.projectionMatrix).invert(), cam = new THREE.Matrix4().fromArray(view.transform.matrix);
+        for (let yy = 0; yy < 28; yy++) for (let xx = 0; xx < 28; xx++) {
+          const u = (xx + 0.5) / 28, v = (yy + 0.5) / 28; let dm = 0; try { dm = di.getDepthInMeters(u, v); } catch { }
+          if (!(dm > 0.2 && dm < 6)) continue;
+          const dir = V3(u * 2 - 1, 1 - v * 2, 1).applyMatrix4(inv); dir.multiplyScalar(-dm / dir.z);
+          const w = dir.applyMatrix4(cam); g.add(w.x, w.y - fy, w.z);
+        }
+      }
+    }
+    if (now() - this.lastScanDraw > 0.3) { this.lastScanDraw = now(); this.drawScan(); this.say(`${g.count()} points captés · ${g.objects(this.scanMode === 'depth' ? 3 : 1, this.scanMode === 'depth' ? 1 : 2).length} meubles détectés`); }
+  },
+  drawScan() {
+    this.clearScanPreview(); const g = this.grid, pts = [];
+    for (let i = 0; i < g.w; i++) for (let j = 0; j < g.h; j++) { const v = g.v[i * g.h + j]; if (v > 0) pts.push(g.b.x0 + (i + 0.5) * g.cell, v + World.floorY, g.b.z0 + (j + 0.5) * g.cell); }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    this.scanPts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffc23d, size: 0.04 })); World.scene.add(this.scanPts);
+  },
+  clearScanPreview() { if (this.scanPts) { World.scene.remove(this.scanPts); this.scanPts.geometry.dispose(); this.scanPts = null; } },
+  finishScan() {
+    const found = this.grid.objects(this.scanMode === 'depth' ? 3 : 1, this.scanMode === 'depth' ? 1 : 2);
+    this.local.obs = sanitizeObstacles(found, this.local.floor); this.tool = 'none'; this.clearScanPreview(); this.imported = true;
+    this.mainMenu(); this.say(`${this.local.obs.length} meubles détectés (${this.local.obs.filter(o => o.shape === 'col').length} ronds). Corrigez si besoin puis VALIDER.`); this.preview();
+  },
   importSensors() {
-    const f = this.sensed, ref = World.renderer.xr.getReferenceSpace();
-    if (!f || !ref) { this.say('Aucune donnée de pièce exposée par ce navigateur : placez vos meubles à la main.'); return; }
-    let floorArea = 0, n = 0; const L = this.local; const obs = [];
+    const f = this.sensed, ref = World.renderer.xr.getReferenceSpace(), fy = World.floorY;
+    if (!f || !ref) { this.say('Ce navigateur ne fournit pas la pièce : utilisez SCANNER LES MEUBLES.'); return; }
+    let floorArea = 0, n = 0; const L = this.local, obs = [];
     const mat = space => { const pose = f.getPose(space, ref); return pose ? new THREE.Matrix4().fromArray(pose.transform.matrix) : null; };
     if (f.detectedPlanes) for (const pl of f.detectedPlanes) {
       const m = mat(pl.planeSpace); if (!m) continue; const pts = pl.polygon.map(q => V3(q.x, q.y, q.z).applyMatrix4(m)), lab = pl.semanticLabel || '';
-      if (pl.orientation === 'horizontal') {
-        const y = pts.reduce((s, v) => s + v.y, 0) / pts.length; const bb = Geo.bounds(pts.map(v => [v.x, v.z]));
-        if ((lab === 'floor' || (lab === '' && y < 0.15)) && bb.w * bb.d > floorArea) { floorArea = bb.w * bb.d; L.floor = pts.map(v => [v.x, v.z]); }
-        else if (lab === 'ceiling') L.ceiling = clamp(y, 1.9, 4);
-        else if (y > 0.15 && y < 2.2 && !f.detectedMeshes) { const ax = V3(1, 0, 0).applyMatrix4(new THREE.Matrix4().extractRotation(m)); obs.push({ shape: 'box', x: bb.cx, z: bb.cz, w: Math.max(0.1, bb.w), d: Math.max(0.1, bb.d), h: y, yaw: 0, _ax: ax }); n++; }
-      }
+      if (pl.orientation !== 'horizontal') continue;
+      const y = pts.reduce((s, v) => s + v.y, 0) / pts.length - fy, bb = Geo.bounds(pts.map(v => [v.x, v.z]));
+      if ((lab === 'floor' || (lab === '' && y < 0.15)) && bb.w * bb.d > floorArea) { floorArea = bb.w * bb.d; L.floor = pts.map(v => [v.x, v.z]); }
+      else if (lab === 'ceiling') L.ceiling = clamp(y, 1.9, 4);
+      else if (y > 0.15 && y < 2.2 && !f.detectedMeshes) { obs.push({ shape: 'box', x: bb.cx, z: bb.cz, w: Math.max(0.1, bb.w), d: Math.max(0.1, bb.d), h: y, yaw: 0 }); n++; }
     }
     if (f.detectedMeshes) for (const me of f.detectedMeshes) {
       const lab = me.semanticLabel || ''; if (/global|floor|wall|ceiling|door|window/i.test(lab)) continue;
       const m = mat(me.meshSpace); if (!m) continue; const ax = V3(1, 0, 0).transformDirection(m); const yaw = Math.atan2(-ax.z, ax.x), c = Math.cos(yaw), s = Math.sin(yaw);
       let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y1 = -Infinity; const v = me.vertices;
-      for (let i = 0; i < v.length; i += 3) { const p = V3(v[i], v[i + 1], v[i + 2]).applyMatrix4(m); const lx = p.x * c - p.z * s, lz = p.x * s + p.z * c; x0 = Math.min(x0, lx); x1 = Math.max(x1, lx); z0 = Math.min(z0, lz); z1 = Math.max(z1, lz); y1 = Math.max(y1, p.y); }
+      for (let i = 0; i < v.length; i += 3) { const p = V3(v[i], v[i + 1], v[i + 2]).applyMatrix4(m); const lx = p.x * c - p.z * s, lz = p.x * s + p.z * c; x0 = Math.min(x0, lx); x1 = Math.max(x1, lx); z0 = Math.min(z0, lz); z1 = Math.max(z1, lz); y1 = Math.max(y1, p.y - fy); }
       if (y1 < 0.12 || x1 - x0 > 4 || z1 - z0 > 4) continue;
-      const lcx = (x0 + x1) / 2, lcz = (z0 + z1) / 2; obs.push({ shape: 'box', x: lcx * c + lcz * s, z: -lcx * s + lcz * c, w: x1 - x0, d: z1 - z0, h: y1, yaw }); n++;
+      const lcx = (x0 + x1) / 2, lcz = (z0 + z1) / 2; obs.push({ shape: /table|round/i.test(lab) && Math.abs((x1 - x0) - (z1 - z0)) < 0.1 ? 'col' : 'box', x: lcx * c + lcz * s, z: -lcx * s + lcz * c, w: x1 - x0, d: z1 - z0, h: y1, yaw }); n++;
     }
-    if (L.floor.length < 3 && obs.length === 0) { this.say('Aucune donnée : faites la configuration de l\'espace du casque, ou placez les meubles à la main.'); return; }
-    L.obs = obs.map(({ _ax, ...o }) => o); this.imported = true;
-    this.say(`Importé : sol ${L.floor.length >= 3 ? 'OK' : 'absent'}, ${n} meubles. Placez maintenant le portail.`); this.tool = 'portal'; this.preview();
+    if (L.floor.length < 3 && obs.length === 0) { this.say('Aucune donnée du casque : utilisez SCANNER LES MEUBLES.'); return; }
+    L.obs = sanitizeObstacles(obs, L.floor.length > 2 ? L.floor : [[-3, -3], [3, -3], [3, 3], [-3, 3]]); this.imported = true;
+    this.say(`Importé : sol ${L.floor.length >= 3 ? 'OK' : 'absent'}, ${n} meubles.`); this.preview();
   },
   preview() {
     while (this.group.children.length) this.group.remove(this.group.children[0]);
+    this.group.position.y = World.floorY;
     const holo = M.add(0x3fa0ff, 0.25);
     for (const o of this.local.obs) { const m = mesh(obstacleGeo(o), holo, this.group, o.x, 0, o.z); m.rotation.y = o.yaw; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x66ddff }))); }
     const pts = this.local.floor.map(([x, z]) => V3(x, 0.01, z)); if (pts.length > 2) this.group.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x50ffa0 })));
-    for (const c of this.clicks) mesh(new THREE.SphereGeometry(0.03), M.glow(0xffc23d), this.group, c.x, c.y + 0.02, c.z);
+    for (const c of this.clicks) mesh(new THREE.SphereGeometry(0.03), M.glow(0xffc23d), this.group, c.x, 0.02, c.z);
     if (this.local.portal) { const p = this.local.portal, r = mesh(new THREE.TorusGeometry(1, 0.04, 8, 64), M.add(0xc050ff, 0.9), this.group, p.x, RY, p.z); r.scale.set(RX, RY, 1); r.rotation.y = Math.atan2(p.dx, p.dz); }
   },
   validate() {
     if (!this.local.portal) { this.say('Placez d\'abord le portail.'); return; }
+    const before = this.local.obs.length; this.local.obs = sanitizeObstacles(this.local.obs, this.local.floor);
     prefs.set('room', toRelative(this.local));
-    this.active = false; World.scene.remove(this.group, this.laser, this.ghost); HUDX.closeMenu();
-    HUDX.msg('CONNEXION…', G.mode === 'solo' ? '' : 'Mise en relation avec l\'adversaire', 4, '#ffc23d');
+    this.active = false; World.scene.remove(this.group, this.laser, this.ghost, this.floorMesh); HUDX.closeMenu(); this.clearScanPreview();
+    HUDX.msg('CONNEXION…', (before > this.local.obs.length ? 'Trop de meubles : ' + (before - this.local.obs.length) + ' retirés (anti-triche). ' : '') + (G.mode === 'solo' ? '' : 'Mise en relation…'), 4, '#ffc23d');
     G.netReady.then(() => Match.begin(this.local)).catch(() => { });
   },
 };
@@ -1142,7 +1276,7 @@ const Match = {
   begin(local) {
     this.started = true; G.phase = 'wait';
     const T = portalTransform(local.portal, G.side);
-    World.arena.rotation.y = -T.theta; World.arena.position.set(T.px, 0, T.pz); World.arena.updateMatrixWorld(true);
+    World.arena.rotation.y = -T.theta; World.arena.position.set(T.px, World.floorY, T.pz); World.arena.updateMatrixWorld(true);
     const mine = layoutToArena(local, G.side); Zone.setup(mine, G.side);
     this.portal = buildPortal(G.side, G.side === 0 ? COL.a : COL.b); World.arena.add(this.portal);
     G.players[G.side] = G.players[G.side] || newPlayer(G.side);
@@ -1213,7 +1347,7 @@ async function start(mode) {
   let session = null;
   const want = xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
   if (want) {
-    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], optionalFeatures: ['plane-detection', 'mesh-detection'] }); }
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } }); }
     catch (e) { return showOverlay('Impossible de démarrer la session XR', e.message, true); }
   }
   UI.landing.style.display = 'none';
@@ -1265,4 +1399,4 @@ UI.ovB.onclick = () => location.reload();
   document.getElementById('bPublic').onclick = () => start('public');
   document.getElementById('bJoin').onclick = () => { const c = document.getElementById('code').value.trim(); if (c.length < 4) { document.getElementById('code').focus(); return; } start('join'); };
 })();
-window.PB = { G, Host, Local, Phys, Zone, Match };
+window.PB = { G, Host, Local, Phys, Zone, Match, THREE, Setup, HeightGrid };
