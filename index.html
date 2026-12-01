@@ -65,7 +65,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
 <body>
 <div class="wrap" id="landing">
  <header>
-  <div><h1>PORTAL <span>BREACH</span></h1><p class="tag">FPS en réalité mixte · deux maisons, un portail · gratuit, dans le navigateur du casque</p></div>
+  <div><h1>PORTAL <span>BREACH</span></h1><p class="tag">FPS en réalité mixte · deux maisons, un portail · gratuit, sur casque, PC et téléphone</p></div>
  </header>
  <div class="stage" aria-hidden="true">
   <div class="room l"><i style="left:8%;width:40%;height:38%"></i><i style="left:58%;width:22%;height:62%"></i></div>
@@ -98,21 +98,21 @@ table{width:100%;border-collapse:collapse;font-size:15px}td{padding:6px 4px;bord
    <tr><td>B / Y (main de tir)</td><td>Recharger (automatique aussi quand le chargeur est vide)</td></tr>
    <tr><td>Grip main libre à la hanche</td><td>Prendre un chargeur / une cartouche → l'amener sous l'arme</td></tr>
    <tr><td>Grip main libre sur l'arrière de l'arme</td><td>Tirer vers vous pour armer (ou pomper)</td></tr>
-   <tr><td>X / A main libre</td><td>Lancer une grenade là où vise votre arme (sans changer d'arme)</td></tr>
-   <tr><td>Y / B main libre</td><td>Lancer un fumigène</td></tr>
+   <tr><td>X / A main libre</td><td>Maintenir : une barre courbe montre où la grenade va tomber · relâcher : elle suit exactement la barre</td></tr>
+   <tr><td>Y / B main libre</td><td>Pareil avec un fumigène</td></tr>
    <tr><td>Gâchette main libre</td><td>Bouclier énergétique</td></tr>
    <tr><td>Joystick main libre cliqué</td><td>Refermer le portail 6 s (1 fois par manche)</td></tr>
    <tr><td>Sécurité</td><td>Les limites natives du casque restent actives. Ne montez jamais sur vos meubles. Traverser le portail = mort ; sortir de sa zone en combat = manche perdue.</td></tr>
   </table>
-  <p class="note">Sans casque (PC) : la page s'ouvre en aperçu — ZQSD/WASD, souris (clic droit pour regarder), clic gauche tirer, R recharger, 1 équipement suivant, G bouclier, F fermer le portail, Échap quitter.</p>
+  <p class="note"><b>Sur PC</b> : cliquez dans le jeu pour viser à la souris · ZQSD/WASD pour bouger · clic gauche tirer · R recharger · 1 arme suivante · C maintenu = barre de visée de la grenade, relâcher = lancer · X fumigène · G bouclier · F fermer le portail · Ctrl s'accroupir · Échap menu.<br><b>Sur téléphone</b> (de préférence à l'horizontale) : joystick à gauche pour bouger, glissez le doigt à droite pour regarder, boutons TIR, RECHARGER, GRENADE (maintenir = viser, relâcher = lancer), FUMIGÈNE, ARME, BOUCLIER, PORTAIL, ACCROUPIR. Sur PC et téléphone, on joue dans une pièce virtuelle.</p>
  </details>
  <details><summary>Ce que fait (et ne fait pas) la version web</summary>
   <p class="note">Au lancement : 1) posez une manette sur le sol et validez (calage du sol) ; 2) placez le portail ; 3) tracez la zone ; 4) <b>Scanner les meubles</b> : si le navigateur donne accès au capteur de profondeur du casque, il suffit de regarder la pièce ; sinon, maintenez la gâchette et passez la manette sur le dessus de chaque meuble — tables rondes comprises, elles sont reconnues comme rondes. Anti-triche : 14 meubles maximum, 40 % de la zone au plus, et tout meuble que votre corps traverse est retiré de la partie. Seule la géométrie (boîtes, cylindres) est envoyée à l'adversaire, jamais d'image. Le multijoueur passe en pair-à-pair (WebRTC via le service gratuit PeerJS) : sur certains réseaux très filtrés, la connexion directe peut échouer.</p>
  </details>
 </div>
 <div id="overlay"><div><h2 id="ovT">Chargement…</h2><p id="ovP" class="note"></p><button class="btn ghost" id="ovB" style="display:none">RETOUR</button></div></div>
-<div id="deskHelp">ZQSD/WASD · clic droit = regarder · clic gauche = tirer · R recharger · 1 suivant · C grenade · X fumigène · G bouclier · F portail · Échap quitter</div>
+<div id="deskHelp">Clic = viser à la souris · ZQSD/WASD bouger · clic gauche tirer · R recharger · 1 arme suivante · C maintenu = viser la grenade, relâcher = lancer · X fumigène · G bouclier · F portail · Ctrl accroupi · Échap menu</div>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script type="module" src="game.js?v=10"></script>
+<script type="module" src="game.js?v=11"></script>
 </body>
 </html>
