@@ -4,8 +4,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ============================================================ CONSTANTES
 // Numéro de version affiché sur la page d'accueil, dans le casque et sur PC/téléphone
-const VERSION = 'v26';
+const VERSION = 'v27';
 const CHANGES = [
+  ['v27', 'Téléphone : boutons réorganisés (gros bouton TIR rond en bas à droite), arme plus proche en paysage'],
   ['v26', 'Jeu aux mains par gestes : poing = tir, taper dans les mains = arme suivante, main libre fermée = grenade (garder = viser), ferme-ouvre-ferme = fumigène, main ouverte = bouclier, pouce levé = portail · mains lissées · optimisations'],
   ['v25', 'Calibrage du corps (taille, bras, couleur des chaussures) · vrai suivi des pieds si le casque donne la caméra ou la profondeur · frapper la grenade du pied (foot !) · optimisations · meubles : lueur orange plus forte, petit trait vert = présent, rouge = retiré · anti-triche moins sévère'],
   ['v24', 'Ton propre bouclier est visible : couleur selon l\'énergie (bleu → rouge), clignote quand il est presque vide, flash quand il bloque une balle'],
@@ -471,7 +472,8 @@ const Input = {
       cam.position.y = k.ControlLeft ? 1.05 : 1.65;
       cam.rotation.set(d.pitch, d.yaw, 0, 'YXZ');
       const mk = (off, btns) => { const p = cam.localToWorld(off.clone()); return { pos: p, q: cam.quaternion.clone(), btn: btns, prev: this._prev?.[btns.id] || [], vel: f.clone().multiplyScalar(6).add(V3(0, 2, 0)) }; };
-      const R = mk(V3(0.2, -0.2, -0.38), [d.fire, k.KeyE, 0, 0, k.Digit1 || k.KeyQnext, k.KeyR]); R.btn.id = 'r';
+      const land = IS_MOBILE && innerWidth > innerHeight; // téléphone en paysage : arme plus proche et plus visible
+      const R = mk(land ? V3(0.1, -0.11, -0.26) : V3(0.2, -0.2, -0.38), [d.fire, k.KeyE, 0, 0, k.Digit1 || k.KeyQnext, k.KeyR]); R.btn.id = 'r';
       const L = mk(V3(-0.18, -0.25, -0.35), [k.KeyG, k.KeyT, 0, k.KeyF, k.KeyC, k.KeyX]); L.btn.id = 'l';
       this._prev = { r: this.state?.main?.btn.slice() || [], l: this.state?.off?.btn.slice() || [] };
       R.prev = this._prev.r; L.prev = this._prev.l;
@@ -2360,9 +2362,11 @@ const Flat = {
       #fx .joy{position:absolute;left:24px;bottom:24px;width:150px;height:150px;border-radius:50%;background:#ffffff14;border:2px solid #3fe0ff66;pointer-events:auto;touch-action:none}
       #fx .joy i{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px;border-radius:50%;background:#3fe0ff88}
       #fx .look{position:absolute;right:0;top:0;width:55%;height:100%;pointer-events:auto;touch-action:none}
-      #fx .btns{position:absolute;right:18px;bottom:18px;display:grid;grid-template-columns:repeat(3,64px);gap:10px;pointer-events:auto}
-      #fx .btns b{display:flex;align-items:center;justify-content:center;height:64px;border-radius:50%;background:#0d1124cc;border:2px solid #3fe0ff88;color:#e6f6ff;font-size:12px;text-align:center;touch-action:none;line-height:1.1}
-      #fx .btns b.fire{grid-column:3;grid-row:2/span 2;height:138px;border-radius:40px;background:#ff3d9a99;border-color:#ff3d9a;font-size:16px}
+      #fx .btns{position:absolute;right:14px;bottom:16px;display:grid;grid-template-columns:repeat(2,58px);grid-template-areas:'gr fu' 're ar' 'bo po' 'ac pi' 'ti ti';gap:9px;pointer-events:auto;justify-items:center}
+      @media (orientation:landscape){#fx .btns{grid-template-columns:repeat(4,54px) 104px;grid-template-areas:'gr fu re ar ti' 'bo po ac pi ti';align-items:center}}
+      #fx .btns b{display:flex;align-items:center;justify-content:center;width:58px;height:58px;box-sizing:border-box;border-radius:50%;background:#0d1124cc;border:2px solid #3fe0ff88;color:#e6f6ff;font-size:11px;font-weight:700;text-align:center;touch-action:none;line-height:1.1;user-select:none;-webkit-user-select:none}
+      @media (orientation:landscape){#fx .btns b{width:54px;height:54px}}
+      #fx .btns b.fire{grid-area:ti;width:104px;height:104px;border-radius:50%;background:#ff3d9aaa;border:3px solid #ff3d9a;font-size:20px;box-shadow:0 0 18px #ff3d9a88}
       #fx .btns b.on{background:#3fe0ffaa}
       #fx .pause{position:absolute;left:12px;top:12px;width:48px;height:48px;border-radius:12px;background:#0d1124cc;border:2px solid #3fe0ff88;color:#fff;font-size:22px;display:flex;align-items:center;justify-content:center;pointer-events:auto}
       #fm{position:fixed;inset:0;z-index:9;display:none;align-items:center;justify-content:center;background:#000a;font-family:"Chakra Petch",sans-serif}
@@ -2372,7 +2376,7 @@ const Flat = {
     document.head.appendChild(css);
     const fx = document.createElement('div'); fx.id = 'fx'; document.body.appendChild(fx); this.el = fx;
     fx.innerHTML = `<div class="back" style="position:absolute;left:${IS_MOBILE ? 70 : 12}px;top:12px;height:48px;padding:0 14px;border-radius:12px;background:#0d1124cc;border:2px solid #ffc23d;color:#fff;font-weight:700;font-size:16px;display:flex;align-items:center;pointer-events:auto;cursor:pointer">← MENU</div><div style="position:absolute;right:10px;top:8px;color:#8ea6c0;font-size:13px">${VERSION}</div>` + '<div class="cross"></div>' + (IS_MOBILE
-      ? '<div class="look"></div><div class="joy"><i></i></div><div class="btns"><b data-k="KeyC">GRE-<br>NADE</b><b data-k="KeyX">FUMI-<br>GÈNE</b><b data-k="fire" class="fire">TIR</b><b data-k="KeyR">RECHAR-<br>GER</b><b data-k="Digit1">ARME</b><b data-k="KeyG">BOU-<br>CLIER</b><b data-k="KeyF">PORTAIL</b><b data-k="ControlLeft">ACCROU-<br>PIR</b><b data-k="kick">PIED</b></div><div class="pause">☰</div>'
+      ? '<div class="look"></div><div class="joy"><i></i></div><div class="btns"><b data-k="KeyC" style="grid-area:gr">GRE-<br>NADE</b><b data-k="KeyX" style="grid-area:fu">FUMI-<br>GÈNE</b><b data-k="KeyR" style="grid-area:re">RECHAR-<br>GER</b><b data-k="Digit1" style="grid-area:ar">ARME</b><b data-k="KeyG" style="grid-area:bo">BOU-<br>CLIER</b><b data-k="KeyF" style="grid-area:po">POR-<br>TAIL</b><b data-k="ControlLeft" style="grid-area:ac">ACCROU-<br>PIR</b><b data-k="kick" style="grid-area:pi">PIED</b><b data-k="fire" class="fire">TIR</b></div><div class="pause">☰</div>'
       : '<div class="hint">Cliquez pour viser à la souris · Échap = pause · Retour arrière (⌫) = menu principal</div>');
     const bk = fx.querySelector('.back'); bk.addEventListener('click', e => { e.stopPropagation(); quitToMenu(); }); bk.addEventListener('touchend', e => { e.preventDefault(); quitToMenu(); });
     const m = document.createElement('div'); m.id = 'fm'; m.innerHTML = '<div><h2></h2><p></p><div class="g"></div></div>'; document.body.appendChild(m); this.menuEl = m;
