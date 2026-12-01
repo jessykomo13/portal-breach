@@ -1246,7 +1246,8 @@ const Setup = {
     if (this.local.floor.length < 3) { this.say('Placez d\'abord le portail ou tracez la zone.'); return; }
     if (!this.grid) this.grid = new HeightGrid(this.local.floor.map(([x, z]) => [x, z]));
     this.tool = 'scan';
-    const session = World.renderer.xr.getSession(), depth = session && session.depthUsage === 'cpu-optimized';
+    const session = World.renderer.xr.getSession(); let depth = false;
+    try { depth = !!session && (session.enabledFeatures || []).includes('depth-sensing') && session.depthUsage === 'cpu-optimized'; } catch { depth = false; }
     this.scanMode = depth ? 'depth' : 'sweep';
     if (!this.cursor) { this.cursor = mesh(new THREE.SphereGeometry(1, 16, 10), M.add(0xffc23d, 0.35), World.scene); }
     this.cursor.visible = true;
@@ -1271,12 +1272,12 @@ const Setup = {
     if (S.off && Input.held(S.off, 1)) { if (g.erase(S.off.pos.x, S.off.pos.z, this.brushR)) this.dirty = true; }
     if (this.scanMode === 'depth' && frame && !erasing) {
       const ref = World.renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(ref);
-      if (pose) for (const view of pose.views) {
+      if (pose) for (const view of pose.views.slice(0, 1)) {
         let di = null; try { di = frame.getDepthInformation(view); } catch { }
         if (!di) continue;
         const inv = new THREE.Matrix4().fromArray(view.projectionMatrix).invert(), cam = new THREE.Matrix4().fromArray(view.transform.matrix);
-        for (let yy = 0; yy < 28; yy++) for (let xx = 0; xx < 28; xx++) {
-          const u = (xx + 0.5) / 28, v = (yy + 0.5) / 28; let dm = 0; try { dm = di.getDepthInMeters(u, v); } catch { }
+        for (let yy = 0; yy < 16; yy++) for (let xx = 0; xx < 16; xx++) {
+          const u = (xx + 0.5) / 16, v = (yy + 0.5) / 16; let dm = 0; try { dm = di.getDepthInMeters(u, v); } catch { }
           if (!(dm > 0.2 && dm < 6)) continue;
           const dir = V3(u * 2 - 1, 1 - v * 2, 1).applyMatrix4(inv); dir.multiplyScalar(-dm / dir.z);
           const w = dir.applyMatrix4(cam); g.add(w.x, w.y - fy, w.z, true);
@@ -1285,13 +1286,18 @@ const Setup = {
       }
     }
     if (this.dirty && now() - this.lastScanDraw > 0.12) { this.dirty = false; this.lastScanDraw = now(); this.drawScan(); }
-    if (now() - (this.lastInfo || 0) > 0.6) { this.lastInfo = now(); HUDX.menuSub = `${g.count()} points · ${g.objects(this.scanMode === 'depth' ? 3 : 1, 1).length} meubles détectés · gâchette pinceau · grip gomme · B annuler`; HUDX.drawMenu(); }
+    if (now() - (this.lastInfo || 0) > 1.5) { this.lastInfo = now(); HUDX.menuSub = `${g.count()} points · ${g.objects(this.scanMode === 'depth' ? 3 : 1, 1).length} meubles détectés · gâchette pinceau · grip gomme · B annuler`; HUDX.drawMenu(); }
   },
   drawScan() {
-    this.clearScanPreview(); const g = this.grid, pts = [];
-    for (let i = 0; i < g.w; i++) for (let j = 0; j < g.h; j++) { const v = g.v[i * g.h + j]; if (v > 0) pts.push(g.b.x0 + (i + 0.5) * g.cell, v + World.floorY, g.b.z0 + (j + 0.5) * g.cell); }
-    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    this.scanPts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffe070, size: 0.035, sizeAttenuation: true })); World.scene.add(this.scanPts);
+    const g = this.grid; if (!g) return;
+    if (!this.scanPts || this.scanPts.userData.cap < g.v.length) {
+      this.clearScanPreview();
+      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(g.v.length * 3), 3));
+      this.scanPts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffe070, size: 0.035 })); this.scanPts.userData.cap = g.v.length; this.scanPts.frustumCulled = false; World.scene.add(this.scanPts);
+    }
+    const a = this.scanPts.geometry.attributes.position; let n = 0;
+    for (let i = 0; i < g.w; i++) for (let j = 0; j < g.h; j++) { const v = g.v[i * g.h + j]; if (v > 0) { a.array[n * 3] = g.b.x0 + (i + 0.5) * g.cell; a.array[n * 3 + 1] = v + World.floorY; a.array[n * 3 + 2] = g.b.z0 + (j + 0.5) * g.cell; n++; } }
+    a.needsUpdate = true; this.scanPts.geometry.setDrawRange(0, n);
   },
   clearScanPreview() { if (this.scanPts) { World.scene.remove(this.scanPts); this.scanPts.geometry.dispose(); this.scanPts = null; } },
   finishScan() {
@@ -1387,6 +1393,10 @@ function updateMyPose() {
 let last = now();
 const xrCaps = { ar: false, vr: false };
 function loop(t, frame) {
+  try { step(t, frame); } catch (e) { console.error(e); if (!loop.err || now() - loop.err > 3) { loop.err = now(); try { HUDX.msg('ERREUR', String(e && e.message || e).slice(0, 80), 3, '#ff4455'); } catch { } } }
+  try { World.renderer.render(World.scene, World.camera); } catch (e) { console.error(e); }
+}
+function step(t, frame) {
   const dt = Math.min(0.05, now() - last); last = now(); World.time.value += dt;
   const r = World.renderer;
   if (r.xr.isPresenting && frame) {
@@ -1401,7 +1411,6 @@ function loop(t, frame) {
     Net.tick(); Client.update(dt);
   }
   FX.update(dt); HUDX.update(dt);
-  r.render(World.scene, World.camera);
 }
 
 // ============================================================ DÉMARRAGE
@@ -1421,7 +1430,7 @@ async function start(mode) {
   let session = null;
   const want = xrCaps.ar ? 'immersive-ar' : xrCaps.vr ? 'immersive-vr' : null;
   if (want) {
-    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } }); }
+    try { session = await navigator.xr.requestSession(want, { requiredFeatures: ['local-floor'], ...(/OculusBrowser/i.test(navigator.userAgent) ? { optionalFeatures: ['plane-detection', 'mesh-detection', 'depth-sensing'], depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } : { optionalFeatures: ['plane-detection', 'mesh-detection'] }) }); }
     catch (e) { return showOverlay('Impossible de démarrer la session XR', e.message, true); }
   }
   UI.landing.style.display = 'none';
